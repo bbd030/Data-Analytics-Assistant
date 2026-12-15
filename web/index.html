@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>医表助手 · 数据预览</title><link rel="stylesheet" href="/web/style.css"><script defer src="/web/app.js"></script></head>
+<body>
+<header><div class="wrap bar"><div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#08796e"/><path d="M6 21h8l4-11 5 20 4-9h7" fill="none" stroke="white" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>医表助手</div>
+<button id="config"><span id="dot"></span><span id="status">模型配置</span><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg></button></div></header>
+<main class="wrap">
+<section class="bar intro"><div><h1>数据预览</h1><p>检查工作表、字段类型和数值分布。文件仅在本机解析。</p></div>
+<div class="actions"><button id="demo">查看示例</button><button class="primary" id="choose"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>上传表格</button></div></section>
+<input type="file" hidden accept=".csv,.xlsx,.xls" id="file">
+<div id="notice" role="status"></div>
+<section id="data" hidden>
+<div class="filebar bar"><div class="filename"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M3 15h18M10 9v12"/></svg><strong id="name"></strong><span id="badge">合成示例</span></div>
+<label>工作表 <select id="sheet"></select></label></div>
+<div id="metrics"></div>
+<section class="card"><div class="bar heading"><h2>记录预览</h2><span id="limit"></span></div><div id="preview" class="scroll"></div></section>
+<section class="card"><div class="tabs"><button id="desc" aria-pressed="true">数值统计</button><button id="types" aria-pressed="false">字段详情</button></div>
+<div id="stats" class="scroll"></div><div id="fields" class="scroll" hidden></div></section>
+</section>
+<footer>支持 XLSX、XLS 和 CSV，单个文件最大 25 MB。空白单元格计为缺失，特殊编码需另行核对。</footer>
+</main>
+<dialog id="settings"><form id="form">
+<div class="bar"><h2>模型配置</h2><button type="button" id="close" aria-label="关闭">×</button></div>
+<p>连接测试只发送“请只回复：连接成功”。请确认服务地址可信。</p>
+<label>服务地址 · base_url<input required type="url" id="base" placeholder="https://api.example.com/v1"></label>
+<label>模型名称 · model<input required id="model" placeholder="服务商提供的模型标识"></label>
+<label>访问密钥 · api_key</label><div class="secret"><input aria-label="访问密钥" required id="key" type="password" autocomplete="off"><button type="button" id="show">显示</button></div>
+<label class="remember"><input type="checkbox" id="remember"> 在此浏览器记住密钥（明文，仅限私人电脑）</label>
+<div id="result" role="status"></div>
+<div class="actions"><button type="button" id="clear">清除配置</button><button class="primary" id="test">保存并测试连接</button></div>
+</form></dialog>
+</body></html>

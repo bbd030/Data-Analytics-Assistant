@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.env*
+*.csv
+!合成评分示例.csv
+*.xlsx
+*.xls
+*.log
+*.py[cod]
+*.doc
+*.docx
+/NOTES.md
+/data/
+*.xlsm
+*.tsv
+*.sqlite*
+*.db
