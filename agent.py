@@ -7,7 +7,7 @@ import re
 from secrets import token_urlsafe
 from threading import BoundedSemaphore, Lock
 from time import monotonic
-from typing import Literal
+from typing import Literal, get_args
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
@@ -15,14 +15,11 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ml_engine.inspection import inspect_dataset
-from ml_engine.preprocessing import prepare_dataset, Split
-from ml_engine.selection import select_features, selection_plot
-from ml_engine.training import COURSE_GRID, train_xgboost
-from ml_engine.evaluation import evaluate_model, confusion_plot
-from ml_engine.roc import roc_plot
+from agent_tools import execute, describe
+from ml_engine.preprocessing import Split
+from ml_engine.training import COURSE_GRID
 from model_check import Config, complete
 
 
@@ -52,7 +49,7 @@ Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion", "roc
 
 
 class Plan(Parameters):
-    tools: list[Tool] = Field(min_length=1, max_length=8)
+    tools: list[Tool] = Field(min_length=1, max_length=len(get_args(Tool)))
 
 
 class Ask(BaseModel):
@@ -88,7 +85,8 @@ class Job:
         self.events.append({"type": kind, "elapsed_ms": round((monotonic()-self.start)*1000), **details})
 
     def snapshot(self):
-        return {"job_id": self.id, "status": self.status, "events": self.events.copy(), **self.output}
+        return {"job_id": self.id, "status": self.status, "events": self.events.copy(),
+                "elapsed_ms": round((monotonic() - self.start) * 1000), **self.output}
 
 
 @dataclass
@@ -143,6 +141,7 @@ class Sessions:
         self.expire()
         if key not in self.items:
             raise HTTPException(404, "会话已失效，请重新上传并使用新会话。")
+        self.items[key].touched = monotonic()
         return self.items[key]
 
 
@@ -164,6 +163,7 @@ TERMS = re.compile(
     r"不要|不需要|而是|仅|只|再|继续|重新|上一步|上一轮|之前|相同|复用|它的|查看|读取|加载|显示|输出|打印|检查|分析|"
     r"数据|表格|当前表|基本信息|概况|形状|缺失|重复|类别|分布|预览|前五行|编码|标签|分层|划分|切分|拆分|"
     r"训练集|测试集|随机种子|比例|inspect|split|shape|LabelEncoder|stratify|train_test_split|"
+    r"多少行|多少列|维度|几行|几列|基本情况|信息|字段|划出|分成|样本量|参数|最优|"
     r"特征|选择|筛选|随机森林|递归|消除|交叉验证|RFECV|绘制|可视化|画图|折线图|分数|得分|"
     r"训练|构建|模型|分类器|建模|网格|搜索|调参|最优参数|XGBoost|GridSearchCV|train|完整流程|全流程|"
     r"分类报告|报告|准确率|性能|精确率|召回率|查全率|误判|混淆矩阵|热力图|评价|评估|预测|表现|"
@@ -176,9 +176,20 @@ OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比�
 
 
 def task_summary(text):
-    items = sorted((m.start(), m.group()) for pattern in (TERMS, OPTIONS)
-                   for m in pattern.finditer(text))
-    return " ".join(token for _, token in items)
+    # Project in order, so a negation stays next to its task.
+    return " ".join(m.group() for m in re.finditer(f"{OPTIONS.pattern}|{TERMS.pattern}", text, re.I))
+
+
+def resolve_target(request, state):
+    if request.target:
+        target = request.target
+    else:
+        match = re.search(r"(?:目标列|目标变量|标签列)\s*(?:设为|改为|设置为|是|为|[:：=])\s*"
+                          r"(?:[「‘“'\"《](.+?)[」’”'\"》]|([^\s，。；,;！？?]+))", request.question)
+        target = (match[1] or match[2]) if match else state.target
+    if target and target not in state.frame:
+        raise HTTPException(422, "找不到目标列，请核对当前表的列名。")
+    return target
 
 
 def plan(request, state, target):
@@ -196,10 +207,18 @@ def plan(request, state, target):
         proposal = Plan.model_validate_json(reply)
         if len(set(proposal.tools)) != len(proposal.tools):
             raise ValueError()
-    except (ValidationError, ValueError):
+    except ValueError:
         raise HTTPException(422, "未获得有效的分类工具计划，请明确分析任务和参数。") from None
     changes = proposal.model_dump(exclude_unset=True, exclude={"tools"})
-    changes.update(request.parameters.model_dump(exclude_unset=True))
+    explicit = request.parameters.model_dump(exclude_unset=True)
+    # Never reset a trained model on an unrelated follow-up.
+    hints = {"seed": "seed|random_state|随机种子", "folds": "折|cv\\s*=|folds",
+             "test_size": "test_size|测试集|比例|[:：∶]"}
+    for name, value in changes.items():
+        if (name not in explicit and value != getattr(state.params, name)
+                and not re.search(hints[name], context["任务摘要"], re.I)):
+            raise HTTPException(422, "模型建议修改未指定的训练条件，请明确参数后重试。")
+    changes.update(explicit)
     return proposal.tools, Training(**{**state.params.model_dump(), **changes})
 
 
@@ -240,117 +259,19 @@ def artifact(request: Artifact):
     return Response(content, media_type=mime, headers={"Content-Disposition": f'inline; filename="{filename}"'})
 
 
-def execute(state, tool):
-    df, target, params = state.frame, state.target, state.params
-    if tool == "inspect":
-        if not target:
-            return {"rows": len(df), "columns": list(df), "missing": df.isna().sum().to_dict()}
-        return inspect_dataset(df, target)
-    if tool == "split":
-        state.split = prepare_dataset(df, target, seed=params.seed, test_size=params.test_size)
-        data = state.split
-        overlap = df.loc[data.test.index].merge(df.loc[data.train.index].drop_duplicates())
-        return {"classes": data.classes, "train_rows": len(data.train), "test_rows": len(data.test),
-                "overlap_rows": len(overlap), "seed": data.seed, "test_size": params.test_size}
-    if tool == "rfecv":
-        if state.split.train.shape[1] == 1:
-            return {"selected": list(state.split.train), "cv_accuracy": [], "artifacts": []}
-        selector = select_features(state.split, folds=params.folds)
-        return {"selected": selector.get_feature_names_out().tolist(),
-                "cv_accuracy": selector.cv_results_["mean_test_score"].tolist(),
-                "artifacts": figures(state, {"rfecv": lambda: selection_plot(selector)})}
-    if tool == "train":
-        selected = state.results["rfecv"]["selected"]
-        search = train_xgboost(state.split, selected, grid=params.grid, folds=params.folds, jobs=1)
-        state.model = search.best_estimator_
-        return {"best_params": search.best_params_, "best_neg_log_loss": float(search.best_score_),
-                "candidates": len(search.cv_results_["params"]), "folds": params.folds,
-                "objective": state.model.objective, "features": selected}
-    if tool == "report":
-        return evaluate_model(state.split, state.model)
-    if tool == "confusion":
-        report = state.results["report"]
-        return {"matrix": report["matrix"], "classes": report["classes"],
-                "artifacts": figures(state, {"confusion": lambda: confusion_plot(report)})}
-    if tool == "roc":
-        scores = {}
-        def draw_roc():
-            auc, fig = roc_plot(state.split, state.model)
-            scores.update(auc)
-            return fig
-        plots = figures(state, {"roc": draw_roc})
-        return {"auc": scores, "classes": state.split.classes, "artifacts": plots}
-    if tool == "shap":
-        from ml_engine.explanation import explain_model, contribution_plot, waterfall_plot
-        importance, sample = explain_model(df, state.model, sample_index=state.sample_position - 1)
-        plots = {"contributions": lambda: contribution_plot(importance)}
-        for label in state.model.classes_:
-            plots[f"waterfall_{label}"] = lambda i=label: waterfall_plot(sample, i)
-        return {"mean_abs_shap": importance.to_dict(), "sample_position": state.sample_position,
-                "leading_feature": importance.sum(axis=1).idxmax(), "artifacts": figures(state, plots)}
-    raise ValueError("不支持的操作")
-
-
-def describe(tool, result):
-    if tool == "inspect":
-        count = len(result["missing"])
-        return f"当前表共 {result['rows']} 条记录、{count} 列，缺失 {sum(result['missing'].values())} 个单元格。"
-    if tool == "split":
-        return (f"按标签分层划分，训练集 {result['train_rows']} 条，测试集 {result['test_rows']} 条。"
-                f"测试集中与训练集完全相同的记录有 {result['overlap_rows']} 条。")
-
-
-    if tool == "rfecv":
-        if not result["cv_accuracy"]:
-            return "只有一个输入特征，直接保留，未执行 RFECV。"
-        return (f"RFECV 在训练集选出 {len(result['selected'])} 个特征，"
-                f"交叉验证平均准确率为 {max(result['cv_accuracy']):.2%}。")
-
-
-    if tool == "train":
-        best = result["best_params"]
-        return (f"XGBoost 在训练集用 {result['folds']} 折交叉验证比较了 {result['candidates']} 组参数，"
-                f"最优组合为 {best['n_estimators']} 棵树、最大深度 {best['max_depth']}、"
-                f"学习率 {best['learning_rate']}。")
-
-
-    if tool == "report":
-        report = result["report"]
-        recalls = [report[str(i)]["recall"] for i in range(len(result["classes"]))]
-        lowest = min(recalls)
-        codes = "、".join(str(i) for i, recall in enumerate(recalls) if recall == lowest)
-        return (f"测试集 {sum(map(sum, result['matrix']))} 条记录，准确率 {report['accuracy']:.2%}。"
-                f"编码类别 {codes} 召回率最低，为 {lowest:.2%}。")
-    if tool == "confusion":
-        count, actual, predicted = max((n, i, j) for i, row in enumerate(result["matrix"])
-                                       for j, n in enumerate(row) if i != j)
-        if not count:
-            return "测试集混淆矩阵中没有误判记录。"
-        return f"按误判条数统计，真实编码 {actual} 被判为 {predicted} 的记录最多，共 {count} 条。"
-
-
-    if tool == "roc":
-        scores = result["auc"]
-        details = "、".join(f"编码 {k} 为 {v:.4f}" for k, v in scores.items() if k != "macro")
-        return f"测试集各类 AUC 中，{details}。插值后宏平均 ROC 的 AUC 为 {scores['macro']:.4f}。"
-
-
-    if tool == "shap":
-        return (f"全表各类平均绝对 SHAP 值之和最高的特征为「{result['leading_feature']}」。"
-                f"瀑布图解释原表第 {result['sample_position']} 条记录的模型原始分数，不能据此推断因果。")
-
-
 DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"], "train": ["rfecv"],
                 "report": ["train"], "confusion": ["report"], "roc": ["train"], "shap": ["train"]}
 
 
 def expand(tools):
     steps = []
+
     def visit(tool):
         if tool not in steps:
             for dependency in DEPENDENCIES[tool]:
                 visit(dependency)
             steps.append(tool)
+
     for tool in tools:
         visit(tool)
     return steps
@@ -358,9 +279,7 @@ def expand(tools):
 
 def run(request, state, job):
     job.emit("planning")
-    target = request.target or state.target
-    if target and target not in state.frame:
-        raise HTTPException(422, "找不到目标列，请核对当前表的列名。")
+    target = resolve_target(request, state)
     tools, params = plan(request, state, target)
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
@@ -387,10 +306,17 @@ def run(request, state, job):
             continue
         job.emit("started", tool=step)
         try:
-            state.results[step] = execute(state, step)
+            state.results[step] = execute(state, step, figures)
         except Exception:
             job.emit("failed", tool=step)
-            raise HTTPException(422, f"{step} 失败，请检查数值特征、缺失值、离散标签和每类样本量是否满足折数。") from None
+            hint = {
+                "inspect": "请确认当前表至少有一行记录，且特征与目标列同时存在。",
+                "split": "特征须为有限数值且全表无缺失，请确认标签离散并且各类足够分层。",
+                "rfecv": "请确认训练集中每类记录数不少于折数，或降低 folds。",
+                "train": "请检查各类训练记录数和特征名，XGBoost 不支持列名包含 [、] 或 <。",
+                "shap": "请检查样本位置、解释库与可用内存。",
+            }.get(step, "请核对测试集类别及绘图库依赖。")
+            raise HTTPException(422, f"{step} 失败。{hint}") from None
         job.emit("completed", tool=step)
     return {"results": {k: state.results[k] for k in steps},
             "answer": "\n".join(describe(t, state.results[t]) for t in tools)}
@@ -418,7 +344,9 @@ def process(request, state, job):
         state.busy = False
         state.touched = monotonic()
         job.status = "done" if code == 200 else "error"
-        job.output = {**output, "code": code}
+        if code != 200 and (not job.events or job.events[-1]["type"] != "failed"):
+            job.emit("failed", code=code)
+        job.output = {**output, "code": code, "elapsed_ms": round((monotonic()-job.start)*1000)}
         return job.snapshot()
 
 

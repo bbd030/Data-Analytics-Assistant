@@ -57,6 +57,52 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.ask("split").status_code, 422)
         self.assertEqual(self.ask("split", target="absent").status_code, 422)
 
+    def test_natural_target_and_model_parameters(self):
+        self.plan = {"tools": ["split"], "seed": 12, "test_size": 0.3}
+        request = dict(session_id=self.key, config=self.config,
+                       question="目标列为「label」，随机种子12，按7:3分层划分")
+        response = self.client.post("/api/ask", json=request).json()
+        self.assertEqual(response["results"]["split"]["test_rows"], 18)
+        self.assertEqual(response["results"]["split"]["seed"], 12)
+        self.assertNotIn("label", self.send.call_args.kwargs["json"]["messages"][1]["content"])
+        request["question"] = "检查数据"
+        self.plan = {"tools": ["inspect"], "seed": 42}
+        self.assertEqual(self.client.post("/api/ask", json=request).status_code, 422)
+        self.assertEqual(sessions.items[self.key].split.seed, 12)
+
+    def test_combined_and_failed_change(self):
+        reply = self.ask("report", "roc", "confusion", question="准确率、ROC 与混淆矩阵",
+                         target="label", parameters=SMALL).json()
+        started = [e["tool"] for e in reply["events"] if e["type"] == "started"]
+        self.assertEqual(started, ["inspect", "split", "rfecv", "train", "report", "roc", "confusion"])
+        self.assertTrue(sessions.items[self.key].artifacts)
+        self.assertEqual(self.ask("train", target="noise").status_code, 422)
+        state = sessions.items[self.key]
+        self.assertIsNone(state.model)
+        self.assertFalse(state.artifacts)
+        self.assertNotIn("report", state.results)
+
+    def test_switch_during_planning(self):
+        started, release = Event(), Event()
+        def delayed(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return self.model(*args, **kwargs)
+        self.send.side_effect = delayed
+        old = sessions.items[self.key]
+        result = self.ask("train", target="label", background=True).json()
+        self.assertTrue(started.wait(3))
+        new = self.upload(self.key)
+        release.set()
+        ticket = {"session_id": self.key, "job_id": result["job_id"]}
+        self.assertEqual(self.client.post("/api/progress", json=ticket).status_code, 404)
+        for _ in range(100):
+            if not old.busy:
+                break
+            time.sleep(0.02)
+        self.assertEqual(old.job.status, "error")
+        self.assertFalse(sessions.items[new].results)
+
     def test_validation(self):
         for bad in ({"tools": ["exec"]}, {"tools": ["split"], "seed": True},
                     {"tools": ["inspect"], "code": "bad"}, {"tools": ["split"], "test_size": 1}):
@@ -156,7 +202,7 @@ class AgentTests(unittest.TestCase):
 
     def test_report_and_confusion(self):
         self.train()
-        with patch("agent.train_xgboost", side_effect=AssertionError):
+        with patch("agent_tools.train_xgboost", side_effect=AssertionError):
             report = self.ask("report", question="它的准确率是多少？").json()
             self.assertIn("100.00%", report["answer"])
             matrix = self.ask("confusion", question="画混淆矩阵").json()
