@@ -153,3 +153,13 @@ class AgentTests(unittest.TestCase):
         for grid in ({}, {**SMALL["grid"], "max_depth": [99999]}, {**SMALL["grid"], "jobs": [5]}):
             self.assertEqual(self.ask("train", parameters={"grid": grid}).status_code, 422)
         self.send.assert_not_called()
+
+    def test_report_and_confusion(self):
+        self.train()
+        with patch("agent.train_xgboost", side_effect=AssertionError):
+            report = self.ask("report", question="它的准确率是多少？").json()
+            self.assertIn("100.00%", report["answer"])
+            matrix = self.ask("confusion", question="画混淆矩阵").json()
+        self.assertEqual(matrix["results"]["confusion"]["matrix"], [[4,0,0],[0,4,0],[0,0,4]])
+        self.assertEqual(len(matrix["results"]["confusion"]["artifacts"]), 2)
+        self.assertIn("没有误判", matrix["answer"])

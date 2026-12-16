@@ -21,6 +21,7 @@ from ml_engine.inspection import inspect_dataset
 from ml_engine.preprocessing import prepare_dataset, Split
 from ml_engine.selection import select_features, selection_plot
 from ml_engine.training import COURSE_GRID, train_xgboost
+from ml_engine.evaluation import evaluate_model, confusion_plot
 from model_check import Config, complete
 
 
@@ -46,11 +47,11 @@ class Training(Parameters):
         return self
 
 
-Tool = Literal["inspect", "split", "rfecv", "train"]
+Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion"]
 
 
 class Plan(Parameters):
-    tools: list[Tool] = Field(min_length=1, max_length=4)
+    tools: list[Tool] = Field(min_length=1, max_length=6)
 
 
 class Ask(BaseModel):
@@ -146,6 +147,7 @@ SYSTEM = """你是数值表分类任务规划器。只返回一个 JSON 对象�
 inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特征筛选及绘图。可按需组合，依赖自动补齐。
 可选 folds 为 2 至 10 的交叉验证折数，未要求修改时省略。
 train 用已选特征训练 XGBoost 并网格调参。网格由本地配置，不要返回 grid。
+report 测试集分类报告、准确率和召回率，confusion 混淆矩阵热力图及误判分析。
 只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
@@ -157,6 +159,8 @@ TERMS = re.compile(
     r"训练集|测试集|随机种子|比例|inspect|split|shape|LabelEncoder|stratify|train_test_split|"
     r"特征|选择|筛选|随机森林|递归|消除|交叉验证|RFECV|绘制|可视化|画图|折线图|分数|得分|"
     r"训练|构建|模型|分类器|建模|网格|搜索|调参|最优参数|XGBoost|GridSearchCV|train|完整流程|全流程|"
+    r"分类报告|报告|准确率|性能|精确率|召回率|查全率|误判|混淆矩阵|热力图|评价|评估|预测|表现|"
+    r"classification_report|recall|precision|accuracy|confusion_matrix|F1|最低|最高|"
     r"诊断|诊疗|治疗|处方|执行代码", re.I)
 OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比例|测试集占比)\s*[为是=:：]?\s*"
                      r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)|"
@@ -254,6 +258,12 @@ def execute(state, tool):
         return {"best_params": search.best_params_, "best_neg_log_loss": float(search.best_score_),
                 "candidates": len(search.cv_results_["params"]), "folds": params.folds,
                 "objective": state.model.objective, "features": selected}
+    if tool == "report":
+        return evaluate_model(state.split, state.model)
+    if tool == "confusion":
+        report = state.results["report"]
+        return {"matrix": report["matrix"], "classes": report["classes"],
+                "artifacts": figures(state, {"confusion": lambda: confusion_plot(report)})}
     raise ValueError("不支持的操作")
 
 
@@ -280,7 +290,23 @@ def describe(tool, result):
                 f"学习率 {best['learning_rate']}。")
 
 
-DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"], "train": ["rfecv"]}
+    if tool == "report":
+        report = result["report"]
+        recalls = [report[str(i)]["recall"] for i in range(len(result["classes"]))]
+        lowest = min(recalls)
+        codes = "、".join(str(i) for i, recall in enumerate(recalls) if recall == lowest)
+        return (f"测试集 {sum(map(sum, result['matrix']))} 条记录，准确率 {report['accuracy']:.2%}。"
+                f"编码类别 {codes} 召回率最低，为 {lowest:.2%}。")
+    if tool == "confusion":
+        count, actual, predicted = max((n, i, j) for i, row in enumerate(result["matrix"])
+                                       for j, n in enumerate(row) if i != j)
+        if not count:
+            return "测试集混淆矩阵中没有误判记录。"
+        return f"按误判条数统计，真实编码 {actual} 被判为 {predicted} 的记录最多，共 {count} 条。"
+
+
+DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"], "train": ["rfecv"],
+                "report": ["train"], "confusion": ["report"]}
 
 
 def expand(tools):
