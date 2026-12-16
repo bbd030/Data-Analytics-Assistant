@@ -22,6 +22,7 @@ from ml_engine.preprocessing import prepare_dataset, Split
 from ml_engine.selection import select_features, selection_plot
 from ml_engine.training import COURSE_GRID, train_xgboost
 from ml_engine.evaluation import evaluate_model, confusion_plot
+from ml_engine.roc import roc_plot
 from model_check import Config, complete
 
 
@@ -47,11 +48,11 @@ class Training(Parameters):
         return self
 
 
-Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion"]
+Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion", "roc"]
 
 
 class Plan(Parameters):
-    tools: list[Tool] = Field(min_length=1, max_length=6)
+    tools: list[Tool] = Field(min_length=1, max_length=7)
 
 
 class Ask(BaseModel):
@@ -148,6 +149,7 @@ inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特
 可选 folds 为 2 至 10 的交叉验证折数，未要求修改时省略。
 train 用已选特征训练 XGBoost 并网格调参。网格由本地配置，不要返回 grid。
 report 测试集分类报告、准确率和召回率，confusion 混淆矩阵热力图及误判分析。
+roc 绘制测试集 ROC 并计算每类和宏平均 AUC。
 只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
@@ -160,7 +162,7 @@ TERMS = re.compile(
     r"特征|选择|筛选|随机森林|递归|消除|交叉验证|RFECV|绘制|可视化|画图|折线图|分数|得分|"
     r"训练|构建|模型|分类器|建模|网格|搜索|调参|最优参数|XGBoost|GridSearchCV|train|完整流程|全流程|"
     r"分类报告|报告|准确率|性能|精确率|召回率|查全率|误判|混淆矩阵|热力图|评价|评估|预测|表现|"
-    r"classification_report|recall|precision|accuracy|confusion_matrix|F1|最低|最高|"
+    r"classification_report|recall|precision|accuracy|confusion_matrix|F1|最低|最高|ROC|AUC|宏平均|曲线|"
     r"诊断|诊疗|治疗|处方|执行代码", re.I)
 OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比例|测试集占比)\s*[为是=:：]?\s*"
                      r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)|"
@@ -264,6 +266,14 @@ def execute(state, tool):
         report = state.results["report"]
         return {"matrix": report["matrix"], "classes": report["classes"],
                 "artifacts": figures(state, {"confusion": lambda: confusion_plot(report)})}
+    if tool == "roc":
+        scores = {}
+        def draw_roc():
+            auc, fig = roc_plot(state.split, state.model)
+            scores.update(auc)
+            return fig
+        plots = figures(state, {"roc": draw_roc})
+        return {"auc": scores, "classes": state.split.classes, "artifacts": plots}
     raise ValueError("不支持的操作")
 
 
@@ -305,8 +315,14 @@ def describe(tool, result):
         return f"按误判条数统计，真实编码 {actual} 被判为 {predicted} 的记录最多，共 {count} 条。"
 
 
+    if tool == "roc":
+        scores = result["auc"]
+        details = "、".join(f"编码 {k} 为 {v:.4f}" for k, v in scores.items() if k != "macro")
+        return f"测试集各类 AUC 中，{details}。插值后宏平均 ROC 的 AUC 为 {scores['macro']:.4f}。"
+
+
 DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"], "train": ["rfecv"],
-                "report": ["train"], "confusion": ["report"]}
+                "report": ["train"], "confusion": ["report"], "roc": ["train"]}
 
 
 def expand(tools):

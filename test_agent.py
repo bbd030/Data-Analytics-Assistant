@@ -163,3 +163,11 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(matrix["results"]["confusion"]["matrix"], [[4,0,0],[0,4,0],[0,0,4]])
         self.assertEqual(len(matrix["results"]["confusion"]["artifacts"]), 2)
         self.assertIn("没有误判", matrix["answer"])
+
+    def test_roc_binary(self):
+        frame = example().query('label != "c"').drop(columns="noise")
+        self.key = self.upload(self.key, frame)
+        result = self.ask("roc", target="label", parameters=SMALL, question="画 ROC 曲线").json()
+        self.assertEqual(result["results"]["roc"]["auc"], {"0": 1, "1": 1, "macro": 1})
+        self.assertIn("1.0000", result["answer"])
+        self.assertEqual(len(result["results"]["roc"]["artifacts"]), 2)
