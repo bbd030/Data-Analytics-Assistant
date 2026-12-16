@@ -48,11 +48,11 @@ class Training(Parameters):
         return self
 
 
-Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion", "roc"]
+Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion", "roc", "shap"]
 
 
 class Plan(Parameters):
-    tools: list[Tool] = Field(min_length=1, max_length=7)
+    tools: list[Tool] = Field(min_length=1, max_length=8)
 
 
 class Ask(BaseModel):
@@ -63,6 +63,7 @@ class Ask(BaseModel):
     target: str | None = Field(default=None, min_length=1, max_length=256)
     parameters: Training = Field(default_factory=Training)
     background: bool = Field(False, strict=True)
+    sample_position: int | None = Field(None, strict=True, ge=1)
 
 
 class Ticket(BaseModel):
@@ -102,6 +103,7 @@ class Session:
     split: Split | None = None
     results: dict = field(default_factory=dict)
     artifacts: dict = field(default_factory=dict)
+    sample_position: int = 2
 
     def configure(self, target, params):
         if target != self.target or params != self.params:
@@ -110,6 +112,7 @@ class Session:
             self.model = None
             self.results.clear()
             self.artifacts.clear()
+            self.sample_position = 2
 
 
 class Sessions:
@@ -150,6 +153,8 @@ inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特
 train 用已选特征训练 XGBoost 并网格调参。网格由本地配置，不要返回 grid。
 report 测试集分类报告、准确率和召回率，confusion 混淆矩阵热力图及误判分析。
 roc 绘制测试集 ROC 并计算每类和宏平均 AUC。
+shap 计算全表平均绝对贡献、绘制堆叠图和单样本各类别瀑布图，样本位置由本地指定。
+完整流程返回全部八项工具。后续提问只需返回本轮需要的工具。
 只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
@@ -163,6 +168,7 @@ TERMS = re.compile(
     r"训练|构建|模型|分类器|建模|网格|搜索|调参|最优参数|XGBoost|GridSearchCV|train|完整流程|全流程|"
     r"分类报告|报告|准确率|性能|精确率|召回率|查全率|误判|混淆矩阵|热力图|评价|评估|预测|表现|"
     r"classification_report|recall|precision|accuracy|confusion_matrix|F1|最低|最高|ROC|AUC|宏平均|曲线|"
+    r"SHAP|解释|贡献度|贡献|重要性|样本|瀑布图|堆叠|条形图|"
     r"诊断|诊疗|治疗|处方|执行代码", re.I)
 OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比例|测试集占比)\s*[为是=:：]?\s*"
                      r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)|"
@@ -274,6 +280,14 @@ def execute(state, tool):
             return fig
         plots = figures(state, {"roc": draw_roc})
         return {"auc": scores, "classes": state.split.classes, "artifacts": plots}
+    if tool == "shap":
+        from ml_engine.explanation import explain_model, contribution_plot, waterfall_plot
+        importance, sample = explain_model(df, state.model, sample_index=state.sample_position - 1)
+        plots = {"contributions": lambda: contribution_plot(importance)}
+        for label in state.model.classes_:
+            plots[f"waterfall_{label}"] = lambda i=label: waterfall_plot(sample, i)
+        return {"mean_abs_shap": importance.to_dict(), "sample_position": state.sample_position,
+                "leading_feature": importance.sum(axis=1).idxmax(), "artifacts": figures(state, plots)}
     raise ValueError("不支持的操作")
 
 
@@ -321,8 +335,13 @@ def describe(tool, result):
         return f"测试集各类 AUC 中，{details}。插值后宏平均 ROC 的 AUC 为 {scores['macro']:.4f}。"
 
 
+    if tool == "shap":
+        return (f"全表各类平均绝对 SHAP 值之和最高的特征为「{result['leading_feature']}」。"
+                f"瀑布图解释原表第 {result['sample_position']} 条记录的模型原始分数，不能据此推断因果。")
+
+
 DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"], "train": ["rfecv"],
-                "report": ["train"], "confusion": ["report"], "roc": ["train"]}
+                "report": ["train"], "confusion": ["report"], "roc": ["train"], "shap": ["train"]}
 
 
 def expand(tools):
@@ -345,8 +364,20 @@ def run(request, state, job):
     tools, params = plan(request, state, target)
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
+    position = request.sample_position
+    match = re.search(r"第\s*(\d+)\s*(?:个|条|行)", request.question)
+    if position is None and match and "shap" in tools:
+        position = int(match.group(1))
+    if "shap" in tools and position is not None and not 1 <= position <= len(state.frame):
+        raise HTTPException(422, "样本位置超出当前表，请从第 1 条记录开始计数。")
     state.configure(target, params)
-    job.emit("plan", tools=tools, parameters=params.model_dump(), target=target)
+    if "shap" in tools and position is not None and position != state.sample_position:
+        old = state.results.pop("shap", {})
+        for plot in old.get("artifacts", []):
+            state.artifacts.pop(plot["artifact_id"], None)
+        state.sample_position = position
+    job.emit("plan", tools=tools, parameters=params.model_dump(), target=target,
+             sample_position=state.sample_position)
     steps = expand(tools)
     for step in steps:
         with sessions.lock:

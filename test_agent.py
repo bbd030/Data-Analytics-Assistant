@@ -171,3 +171,17 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["results"]["roc"]["auc"], {"0": 1, "1": 1, "macro": 1})
         self.assertIn("1.0000", result["answer"])
         self.assertEqual(len(result["results"]["roc"]["artifacts"]), 2)
+
+    def test_shap_and_sample_change(self):
+        self.train()
+        state = sessions.items[self.key]
+        model = state.model
+        self.assertEqual(self.ask("shap", sample_position=61).status_code, 422)
+        shap = self.ask("shap", question="SHAP 特征贡献图和瀑布图").json()["results"]["shap"]
+        self.assertEqual(len(shap["artifacts"]), 8)
+        self.assertEqual(shap["sample_position"], 2)
+        self.assertEqual(shap["leading_feature"], "signal")
+        changed = self.ask("shap", question="解释第3个样本").json()
+        self.assertEqual(changed["results"]["shap"]["sample_position"], 3)
+        self.assertNotIn(shap["artifacts"][0]["artifact_id"], state.artifacts)
+        self.assertIs(model, state.model)
