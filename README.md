@@ -1,16 +1,61 @@
 # Data Analytics Assistant · 机器学习 Agent
 
-第四阶段提供本地分类接口。安装时同时指定 `-r requirements.txt -r requirements-ml.txt`，
-用单个 Uvicorn 进程启动。运行 `python -m unittest -v test_agent` 验证模拟模型与真实本地计算。
-第二课时页面继续提供预览与配置，完整问答界面留给第五阶段。
+第四阶段接入了本地[分类引擎](ml_engine/README.md)。上传带列名的数值特征表，指定一个离散目标列后，可以连续提问。模型通过 Chat Completions 返回 JSON 工具计划，服务端校验计划并补齐前置步骤。本地工具计算指标并绘图，中文结论直接引用计算结果。第二课时网页仍提供预览和连接测试，问答可用命令行或 HTTP 接口，完整前端留给第五阶段。
 
-上传返回随机 `session_id`。换文件或切表时把它随表单传回，成功后使用返回的新值。
-向 `POST /api/ask` 提交 JSON，包含 session_id、question、config（与 /api/test 相同）
-及首次分类必填的 target。可选 parameters 包含 seed、test_size，显式参数优先于模型提议。
-仅传任务词和必要参数给模型，原始问句、列名和数据均留在本机。结果包含 events、results 和 answer。
-会话只在内存中保存，最多 16 个，按访问淘汰空闲超过一小时的会话。请保管好会话标识。
+## 启动与联调
 
-## 第二课时使用说明与历史记录
+在 Python 3.13 和 PowerShell 下使用两个终端。先安装两份依赖并在第一个终端启动单进程服务。
+
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ml.txt
+.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8765 --no-access-log
+~~~
+
+第二个终端可先生成 60 行合成分类数据。把路径和目标列换成自己的文件即可分析其他表格，Excel 可附加 `--sheet`。如与其他服务冲突，两个命令的 `--port` 需同步调整。
+
+~~~powershell
+.\.venv\Scripts\python.exe -c "from pathlib import Path; from ml_tests.test_split import example; Path('data').mkdir(exist_ok=True); example().to_csv('data/synthetic.csv',index=False,mode='x')"
+.\.venv\Scripts\python.exe agent_cli.py data/synthetic.csv --target label --port 8765
+~~~
+
+命令行会单独询问受信任的服务地址、模型和密钥。可以先请求分层划分，再要求筛选特征、训练 XGBoost，最后查询准确率、混淆矩阵、ROC 或指定样本的 SHAP 贡献。留空退出。每轮的汇总、事件和图表保存在本机 `data/turn-*`，不保存模型配置。图表尤其是瀑布图可能含原始数值，请按数据权限保管。若只想离线测试，请运行下列命令。自动化测试使用模拟模型与合成数据，不能证明真实模型的选工具能力。
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest -v test_app test_agent test_agent_cli
+.\.venv\Scripts\python.exe -m unittest discover -s 第1课时 -v
+.\.venv\Scripts\python.exe -m unittest discover -s ml_tests -v
+~~~
+
+## 第五阶段接口约定
+
+所有接口仅供受信任的本机用户使用。会话和任务标识通过请求体传递，前端应将所有字段名、类别、结论和错误作为纯文本渲染。
+
+| POST 路径 | 传入 | 返回与使用方式 |
+|---|---|---|
+| /api/upload、/api/sheet | 表单 file，切表加 sheet，替换时加当前 session_id | 预览、画像和新的 session_id。成功后清空前端旧结果并丢弃旧会话的迟到响应。不传旧标识会创建独立会话。 |
+| /api/ask | JSON，见下例 | 默认等待完成。长任务用 background=true，返回 HTTP 202 和 job_id。 |
+| /api/progress | JSON，含 session_id、job_id | 建议每秒查询一次。status 依次为 queued、running、done 或 error。含 elapsed_ms 和截至当前的完整 events，终态含 code，成功时有 results 和 answer，失败时有 message。仅保留最新一轮任务。 |
+| /api/artifact | JSON，含 session_id、artifact_id | 返回 PNG 或 PDF 二进制。标识在 results 对应步骤的 artifacts 数组中，name 为文件名。等待本轮结束再下载。 |
+
+下例仅展示请求结构。config 与 /api/test 一致，每轮从当前配置传入，不把密钥放在 URL 或日志中。
+
+~~~json
+{
+  "session_id": "<上传响应中的随机值>",
+  "question": "按标签分层划分，筛选特征、训练模型并输出分类报告和 ROC 曲线",
+  "target": "label",
+  "config": {"base_url": "https://example.org/v1", "model": "<模型名>", "api_key": "<运行时提供>"},
+  "parameters": {"seed": 42, "test_size": 0.2, "folds": 5},
+  "background": true
+}
+~~~
+
+- **选择和校验**。模型只收到按顺序抽取的任务词、部分数值选项、是否已指定目标、已完成工具名和当前划分参数。不会把原始问题、文件名、列名列表、单元格、图表或会话标识作为上下文外发。词表可能遗漏新说法，遇到歧义应使用明确的任务名称和结构化参数。模型只能返回 tools 和可选的 seed、test_size、folds。拒绝多余字段、重复或未知工具及越界参数，不执行生成代码。
+- **工具依赖**。inspect → split → rfecv → train。report 和 roc、shap 依赖 train，confusion 依赖 report。单特征直接保留。模型若选择末端工具，系统会计算尚缺的前置步骤，可能启动完整训练。events 中 planning、plan、started、completed、reused、failed 分别记录规划、已校验参数、开始、完成、缓存复用和失败。进度按实际阶段与耗时报告，不估算拟合百分比。
+- **参数继承**。首次分类请用 target 指定目标列，或在问句中写“目标列为「label」”。后续可省略。显式参数优先，未指定的条件沿用上轮。seed 为 0 到 4294967295 的整数，test_size 为 0.1 到 0.5，folds 为 2 到 10。默认按第三阶段的 48 组网格、5 折负对数损失调参，每次搜索串行执行。可在 parameters.grid 中为 n_estimators、max_depth、learning_rate 三项分别提供课程网格的非空子集。其他网格不受支持。
+- **复用与清理**。改变目标、划分、折数或网格会清空原计算结果及图表。样本位置 sample_position 从 1 开始，默认第 2 条，仅改变位置时保留模型并更新 SHAP。classes[i] 对应编码 i，混淆矩阵行是真实类别、列是预测类别。重复记录可能跨集合，split.overlap_rows 统计测试集中与训练集完全相同的记录条数，不能据此证明独立个体上的泛化能力。
+- **失败和并发**。同步分析失败从 detail 读取，后台失败读取终态 message。404 表示标识已失效，409 表示本会话忙，422 表示输入、计划或计算不满足要求，502 表示模型服务出错，503 表示队列已满。两个后台线程最多接收 8 个运行和排队任务。同一会话同时只允许一轮。切表使旧标识立即失效，已经进入的计算步骤可能运行到结束，其结果不会回写新会话。内存会话最多 16 个，容量不足时淘汰最久未使用的空闲会话，空闲超过一小时后在下次访问时清理。重启服务会清空会话。
 
 ## 在本机使用
 
@@ -36,19 +81,7 @@
 
 真实服务的网页和命令行都取得有效回复后，才可记录真实模型连通性通过。不要把密钥写进报告。
 
-## 复现与测试
-
-本机已配置 Python 3.13.2 的虚拟环境，复用了系统现有依赖。换电脑后在项目目录用 Python 3.13 新建环境并安装依赖。无需复制 .venv。
-
-~~~powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m unittest -v test_app
-.\.venv\Scripts\python.exe -m unittest discover -s 第1课时 -v
-.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8765 --no-access-log
-~~~
-
-## 2026-12-15 验收记录
+## 2026-12-15 第二课时历史验收记录
 
 | 检查 | 实测结果 |
 |---|---|
@@ -59,4 +92,4 @@ python -m venv .venv
 | 自动化测试 | test_app.py 13 项通过，覆盖上传、切表、空表、编码、错误配置、超时、模拟命令行等。第 1 课时提示词 5 项通过。 |
 | 待验证 | 正式数据、真实模型网页与命令行连接、有效旧版 XLS 样本。 |
 
-本阶段实现 POST /api/test、/api/upload、/api/sheet。自然语言问答、受限代码执行、图表、自动纠错及 SSE 属于后续开发。当前自动化测试与课程最终 T1–T8 评测分开记录。
+表中记录仅对应第二课时。第四阶段使用受控分类工具与轮询，未引入任意代码执行、自动纠错或 SSE。自动化测试与课程正式评测分开记录。
