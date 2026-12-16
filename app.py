@@ -30,7 +30,7 @@ async def local_only(request: Request, call_next):
         return JSONResponse({"detail": "仅允许本机页面提交。"}, 403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"
     return response
 
 

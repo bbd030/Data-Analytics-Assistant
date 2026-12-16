@@ -69,7 +69,7 @@ async function load(file, sheet, demo = false) {
     const d = await post(sheet ? "/api/sheet" : "/api/upload",body);
     sessionId = d.session_id;
     render(d);
-    resetAnalysis(d);
+    resetAnalysis(d, demo && file.name === "合成三分类.csv");
     current = file; selected = d.sheet; sample = demo;
     $("name").textContent = file.name;
     $("badge").hidden = !demo;

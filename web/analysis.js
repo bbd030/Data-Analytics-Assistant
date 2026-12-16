@@ -45,19 +45,17 @@ function refresh() {
       id==="shap"?q.replace("样本","第 "+position+" 条样本"):q)));
   }
 }
-function resetAnalysis(d) {
+function resetAnalysis(d, autoTarget) {
+  expireCharts();
   profile=d; busy=false; params=defaults; position=2; lastPlan=null;
   $("target").replaceChildren(new Option("仅检查数据",""),...d.fields.map(f=>new Option(f.name,f.name)));
-  if (currentDemo(d)) $("target").value="label";
+  if (autoTarget) $("target").value="label";
   $("question").value="";
   const welcome=el("div","","welcome");
   welcome.append(el("h3","从检查数据开始"),el("p","选择下方任务可编辑提问。模型负责选择工具，本机计算并绘图。后续提问会复用已完成的步骤。"),
     el("p","首次提问请先配置模型。请求评价或解释时会自动补齐训练步骤。"));
   historyBox.replaceChildren(welcome);
   refresh();
-}
-function currentDemo(d) {
-  return d.sheet==="CSV" && d.rows===60 && d.fields.map(f=>f.name).join(",")==="signal,noise,label";
 }
 $("target").onchange=refresh;
 for (const [name,values] of Object.entries(choices)) {
@@ -115,6 +113,9 @@ function acceptPlan(plan,turn) {
     $("target").value=plan.target;
     $("target").options[0].disabled=true;
   }
+  if(lastPlan && (lastPlan.target!==plan.target || JSON.stringify(lastPlan.parameters)!==JSON.stringify(p))) {
+    expireCharts();
+  } else if(lastPlan && lastPlan.sample_position!==position) expireCharts("shap");
   lastPlan=plan;
   refresh();
   const info=fold("生效参数与工具计划");
@@ -122,12 +123,6 @@ function acceptPlan(plan,turn) {
     el("p",plan.tools.map(k=>tasks[k][0]).join(" → ")),
     el("p","树数 "+p.grid.n_estimators+"　深度 "+p.grid.max_depth+"　学习率 "+p.grid.learning_rate));
   turn.append(info);
-}
-function resultsView(turn,job) {
-  turn.append(el("div",job.answer,"answer"));
-  const details=fold("查看计算结果");
-  details.append(el("pre",JSON.stringify(job.results,(k,v)=>k==="artifacts"?undefined:v,2)));
-  turn.append(details);
 }
 async function analyze(question,config) {
   const sid=sessionId;

@@ -27,6 +27,38 @@ const assert=require("node:assert/strict");
     await send("继续分层划分");
     assert.match(await at("#history").innerText(),/训练集 48 条/);
     assert.match(await at("#history").innerText(),/复用 1 步/);
+    await click("#params");
+    await at("#folds").fill("2");
+    for(const name of ["max_depth","learning_rate","n_estimators"]) {
+      for(const box of (await at("input[name="+name+"]").all()).slice(1)) await box.uncheck();
+    }
+    await click("#apply");
+    await send("完整流程");
+    const full=at("article").nth(2);
+    assert.equal(await full.locator("details[data-tool]").count(),8);
+    assert.match(await full.locator("[data-tool=report]").textContent(),/100.00%/);
+    for(const key of ["rfecv","confusion","roc","shap"]) {
+      await full.locator("details[data-tool="+key+"] summary").click();
+    }
+    await page.waitForFunction(()=>document.querySelectorAll("figure img").length===7 &&
+      [...document.querySelectorAll("figure img")].every(img=>img.naturalWidth>0));
+    for(const fig of await full.locator("figure").all()) {
+      for(const ext of ["PNG","PDF"]) {
+        const pending=page.waitForEvent("download");
+        await fig.getByText(ext,{exact:true}).click();
+        const file=await pending;
+        const data=require("node:fs").readFileSync(await file.path());
+        assert.equal(data.subarray(0,4).toString("hex"),ext==="PNG"?"89504e47":"25504446");
+      }
+    }
+    await send("SHAP 第 3 条");
+    assert.equal(await full.locator("figure").count(),3);
+    assert.match(await at("article:last-child").textContent(),/复用 4 步/);
+    await click("#params");
+    await at("#seed").fill("123");
+    await click("#apply");
+    await send("检查数据");
+    assert.equal(await at("figure").count(),0);
     await send("诊疗");
     await click("article:last-child button");
     assert.equal(await at("#question").inputValue(),"诊疗");
