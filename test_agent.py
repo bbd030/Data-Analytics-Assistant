@@ -1,0 +1,91 @@
+"""Synthetic data, simulated Chat Completions responses and real local tools."""
+import json
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import httpx
+
+from app import app
+from agent import sessions
+from ml_tests.test_split import example
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+        self.key = self.upload()
+        self.config = dict(base_url="http://localhost/v1", model="mock", api_key="fixture-secret")
+        mock = patch("model_check.httpx.post", side_effect=self.model)
+        self.send = mock.start()
+        self.addCleanup(mock.stop)
+
+    def upload(self, previous=None, frame=None):
+        csv = (example() if frame is None else frame).to_csv(index=False).encode()
+        return self.client.post("/api/upload", files={"file": ("private.csv", csv)},
+                                data={"session_id": previous} if previous else {}).json()["session_id"]
+
+    def model(self, url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": json.dumps(self.plan)}}]})
+
+    def ask(self, *tools, **kwargs):
+        self.plan = {"tools": list(tools)}
+        return self.client.post("/api/ask", json=dict(
+            {"session_id": self.key, "question": "查看数据并分层划分", "config": self.config}, **kwargs))
+
+    def test_inspect_and_split(self):
+        result = self.ask("inspect", target="label", question="读取数据，记录张三 13800000000").json()
+        self.assertIn("60 条记录", result["answer"])
+        self.assertEqual(result["results"]["inspect"]["class_counts"], dict(a=20, b=20, c=20))
+        result = self.ask("split").json()
+        self.assertIn("训练集 48 条", result["answer"])
+        self.assertEqual(result["results"]["split"]["classes"], ["a", "b", "c"])
+        self.assertEqual(result["events"][1], {"tool": "inspect", "type": "reused"})
+        for call in self.send.call_args_list:
+            body = json.dumps(call.kwargs["json"], ensure_ascii=False)
+            for secret in ("张三", "13800000000", "signal", "noise", "label", self.key, "fixture-secret", "private.csv"):
+                self.assertNotIn(secret, body)
+
+    def test_no_target_or_unknown(self):
+        self.assertEqual(self.ask("inspect").status_code, 200)
+        self.assertEqual(self.ask("split").status_code, 422)
+        self.assertEqual(self.ask("split", target="absent").status_code, 422)
+
+    def test_validation(self):
+        for bad in ({"tools": ["exec"]}, {"tools": ["split"], "seed": True},
+                    {"tools": ["inspect"], "code": "bad"}, {"tools": ["split"], "test_size": 1}):
+            self.plan = bad
+            response = self.client.post("/api/ask", json=dict(session_id=self.key,
+                                        question="划分", target="label", config=self.config))
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("fixture-secret", response.text)
+        self.assertFalse(sessions.items[self.key].results)
+
+    def test_isolation_change_and_replace(self):
+        self.ask("split", target="label")
+        self.assertEqual(self.ask("split", session_id=self.upload()).status_code, 422)
+        changed = self.ask("split", parameters={"test_size": 0.3}).json()
+        self.assertEqual(changed["results"]["split"]["test_rows"], 18)
+        self.ask("inspect", target="signal")
+        self.assertIsNone(sessions.items[self.key].split)
+        self.upload(self.key)
+        self.assertEqual(self.ask("inspect").status_code, 404)
+
+    def test_switch_sheet(self):
+        self.ask("split", target="label")
+        book = self.client.get("/example.xlsx").content
+        data = self.client.post("/api/sheet", files={"file": ("test.xlsx", book)},
+                                data={"sheet": "每日汇总", "session_id": self.key}).json()
+        self.assertEqual(self.ask("inspect").status_code, 404)
+        self.assertEqual(self.ask("inspect", session_id=data["session_id"]).json()
+                         ["results"]["inspect"]["rows"], 3)
+
+    def test_error_feedback(self):
+        failed = self.ask("split", target="signal")
+        self.assertEqual(failed.status_code, 422)
+        self.assertEqual(failed.json()["detail"]["events"][-1]["type"], "failed")
+        self.send.side_effect = httpx.ReadTimeout("private")
+        error = self.ask("inspect")
+        self.assertEqual(error.status_code, 502)
+        self.assertNotIn("private", error.text)

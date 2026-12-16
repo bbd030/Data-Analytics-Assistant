@@ -1,4 +1,16 @@
-# 医表助手 · 实验二第 2 课时
+# Data Analytics Assistant · 机器学习 Agent
+
+第四阶段提供本地分类接口。安装时同时指定 `-r requirements.txt -r requirements-ml.txt`，
+用单个 Uvicorn 进程启动。运行 `python -m unittest -v test_agent` 验证模拟模型与真实本地计算。
+第二课时页面继续提供预览与配置，完整问答界面留给第五阶段。
+
+上传返回随机 `session_id`。换文件或切表时把它随表单传回，成功后使用返回的新值。
+向 `POST /api/ask` 提交 JSON，包含 session_id、question、config（与 /api/test 相同）
+及首次分类必填的 target。可选 parameters 包含 seed、test_size，显式参数优先于模型提议。
+仅传任务词和必要参数给模型，原始问句、列名和数据均留在本机。结果包含 events、results 和 answer。
+会话只在内存中保存，最多 16 个，按访问淘汰空闲超过一小时的会话。请保管好会话标识。
+
+## 第二课时使用说明与历史记录
 
 ## 在本机使用
 

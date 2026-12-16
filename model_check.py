@@ -11,7 +11,7 @@ class Config(BaseModel):
     model: str
 
 
-def check(config: Config):
+def complete(config: Config, messages):
     base = config.base_url.strip().rstrip("/")
     key = config.api_key.get_secret_value().strip()
     model = config.model.strip()
@@ -32,8 +32,7 @@ def check(config: Config):
     endpoint = base if url.path.endswith("/chat/completions") else base + "/chat/completions"
     try:
         response = httpx.post(endpoint, headers={"Authorization": "Bearer " + key},
-                              json={"model": model, "messages": [
-                                  {"role": "user", "content": "请只回复：连接成功"}]},
+                              json={"model": model, "messages": messages},
                               timeout=25, follow_redirects=False, trust_env=False)
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
@@ -50,7 +49,12 @@ def check(config: Config):
         raise ValueError("无法连接，请检查网络、服务地址和证书。") from None
     except (ValueError, KeyError, IndexError, TypeError):
         raise ValueError("服务未返回有效的 Chat Completions 文本。") from None
-    return content.strip().replace(key, "[已隐藏]")[:160]
+    return content.strip()
+
+
+def check(config: Config):
+    reply = complete(config, [{"role": "user", "content": "请只回复：连接成功"}])
+    return reply.replace(config.api_key.get_secret_value().strip(), "[已隐藏]")[:160]
 
 
 if __name__ == "__main__":

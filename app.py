@@ -11,8 +11,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from model_check import Config, check
+from agent import ask, sessions
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.post("/api/ask")(ask)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 web = Path(__file__).parent / "web"
 app.mount("/web", StaticFiles(directory=web))
@@ -91,7 +93,7 @@ def records(df):
     return json.loads(df.to_json(orient="records", date_format="iso", double_precision=15))
 
 
-def profile(file, sheet=None):
+def profile(file, sheet=None, session_id=None):
     ext = Path(file.filename or "").suffix.lower()
     if ext not in (".csv", ".xlsx", ".xls"):
         raise HTTPException(400, "请选择 CSV、XLSX 或 XLS 文件。")
@@ -115,18 +117,20 @@ def profile(file, sheet=None):
         summary = numeric.describe().T
         summary.insert(0, "字段", summary.index)
         stats = records(summary)
-    return {"sheets": names, "sheet": selected, "rows": len(df), "cols": len(df.columns),
+    result = {"sheets": names, "sheet": selected, "rows": len(df), "cols": len(df.columns),
             "fields": [{"name": col, "type": str(df[col].dtype), "missing": int(df[col].isna().sum())}
                        for col in df.columns],
             "preview": records(df.head(5)), "stats": stats,
             "warning": "空表，没有可分析的记录。请切换工作表或更换文件。" if df.empty else ""}
+    result["session_id"] = sessions.replace(session_id, df)
+    return result
 
 
 @app.post("/api/upload")
-def upload(file: UploadFile):
-    return profile(file)
+def upload(file: UploadFile, session_id: str | None = Form(None)):
+    return profile(file, session_id=session_id)
 
 
 @app.post("/api/sheet")
-def select_sheet(file: UploadFile, sheet: str = Form(...)):
-    return profile(file, sheet)
+def select_sheet(file: UploadFile, sheet: str = Form(...), session_id: str | None = Form(None)):
+    return profile(file, sheet, session_id)

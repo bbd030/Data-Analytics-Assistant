@@ -50,7 +50,7 @@ function render(d) {
   $("notice").textContent = d.warning;
   $("data").hidden = false;
 }
-let current, selected, sample;
+let current, selected, sample, sessionId;
 async function load(file, sheet, demo = false) {
   const controls = ["demo","choose","sheet"].map($);
   controls.forEach(b => b.disabled = true);
@@ -63,8 +63,10 @@ async function load(file, sheet, demo = false) {
     }
     const body = new FormData();
     body.append("file",file);
+    if (sessionId) body.append("session_id",sessionId);
     if (sheet) body.append("sheet",sheet);
     const d = await post(sheet ? "/api/sheet" : "/api/upload",body);
+    sessionId = d.session_id;
     render(d);
     current = file; selected = d.sheet; sample = demo;
     $("name").textContent = file.name;
