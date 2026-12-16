@@ -170,7 +170,8 @@ class AgentTests(unittest.TestCase):
         result = response.json()["results"]["rfecv"]
         self.assertEqual(result["selected"], ["signal"])
         self.assertEqual(len(result["artifacts"]), 2)
-        for plot, magic in zip(result["artifacts"], [b"\x89PNG", b"%PDF"]):
+        for plot in result["artifacts"]:
+            magic = b"%PDF" if plot["name"].endswith(".pdf") else b"\x89PNG"
             body = dict(session_id=self.key, artifact_id=plot["artifact_id"])
             self.assertTrue(self.client.post("/api/artifact", json=body).content.startswith(magic))
             other = dict(body, session_id=self.upload())

@@ -233,7 +233,7 @@ def figures(state, plots):
             before = set(plt.get_fignums())
             try:
                 fig = draw()
-                for ext in ("png", "pdf"):
+                for ext in ("pdf", "png"):
                     buffer = BytesIO()
                     fig.savefig(buffer, format=ext, dpi=160, bbox_inches="tight")
                     key = token_urlsafe()
