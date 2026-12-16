@@ -1,5 +1,7 @@
 """Synthetic data, simulated Chat Completions responses and real local tools."""
 import json
+from threading import Event
+import time
 import unittest
 from unittest.mock import patch
 
@@ -41,7 +43,7 @@ class AgentTests(unittest.TestCase):
         result = self.ask("split").json()
         self.assertIn("训练集 48 条", result["answer"])
         self.assertEqual(result["results"]["split"]["classes"], ["a", "b", "c"])
-        self.assertEqual(result["events"][1], {"tool": "inspect", "type": "reused"})
+        self.assertTrue(any(e["type"] == "reused" and e["tool"] == "inspect" for e in result["events"]))
         for call in self.send.call_args_list:
             body = json.dumps(call.kwargs["json"], ensure_ascii=False)
             for secret in ("张三", "13800000000", "signal", "noise", "label", self.key, "fixture-secret", "private.csv"):
@@ -89,3 +91,27 @@ class AgentTests(unittest.TestCase):
         error = self.ask("inspect")
         self.assertEqual(error.status_code, 502)
         self.assertNotIn("private", error.text)
+
+    def test_background(self):
+        started, release = Event(), Event()
+        def delayed(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return self.model(*args, **kwargs)
+        self.send.side_effect = delayed
+        reply = self.ask("inspect", background=True)
+        self.assertEqual(reply.status_code, 202)
+        ticket = dict(session_id=self.key, job_id=reply.json()["job_id"])
+        self.assertTrue(started.wait(3))
+        self.assertEqual(self.ask("inspect").status_code, 409)
+        self.assertEqual(self.client.post("/api/progress", json=ticket).json()["status"], "running")
+        other = dict(ticket, session_id=self.upload())
+        self.assertEqual(self.client.post("/api/progress", json=other).status_code, 404)
+        release.set()
+        for _ in range(100):
+            status = self.client.post("/api/progress", json=ticket).json()
+            if status["status"] == "done":
+                break
+            time.sleep(0.02)
+        self.assertEqual(status["results"]["inspect"]["rows"], 60)
+        self.assertEqual(status["events"][-1]["type"], "completed")

@@ -1,13 +1,15 @@
 """Bounded local sessions and a closed set of classification operations."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
 import re
 from secrets import token_urlsafe
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from typing import Literal
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -36,6 +38,27 @@ class Ask(BaseModel):
     config: Config
     target: str | None = Field(default=None, min_length=1, max_length=256)
     parameters: Parameters = Field(default_factory=Parameters)
+    background: bool = Field(False, strict=True)
+
+
+class Ticket(BaseModel):
+    session_id: str
+    job_id: str
+
+
+@dataclass
+class Job:
+    id: str = field(default_factory=token_urlsafe)
+    status: str = "queued"
+    events: list = field(default_factory=list)
+    output: dict = field(default_factory=dict)
+    start: float = field(default_factory=monotonic)
+
+    def emit(self, kind, **details):
+        self.events.append({"type": kind, "elapsed_ms": round((monotonic()-self.start)*1000), **details})
+
+    def snapshot(self):
+        return {"job_id": self.id, "status": self.status, "events": self.events.copy(), **self.output}
 
 
 @dataclass
@@ -43,6 +66,7 @@ class Session:
     frame: pd.DataFrame
     touched: float = field(default_factory=monotonic)
     busy: bool = False
+    job: Job | None = None
     target: str | None = None
     params: Parameters = field(default_factory=Parameters)
     split: Split | None = None
@@ -158,7 +182,8 @@ def describe(tool, result):
 DEPENDENCIES = {"inspect": [], "split": ["inspect"]}
 
 
-def run(request, state):
+def run(request, state, job):
+    job.emit("planning")
     target = request.target or state.target
     if target and target not in state.frame:
         raise HTTPException(422, "找不到目标列，请核对当前表的列名。")
@@ -166,22 +191,57 @@ def run(request, state):
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
     state.configure(target, params)
-    events = [{"type": "plan", "tools": tools, "parameters": params.model_dump(), "target": target}]
+    job.emit("plan", tools=tools, parameters=params.model_dump(), target=target)
     steps = dict.fromkeys(step for tool in tools for step in [*DEPENDENCIES[tool], tool])
     for step in steps:
+        with sessions.lock:
+            sessions.get(request.session_id)
         if step in state.results:
-            events.append({"type": "reused", "tool": step})
+            job.emit("reused", tool=step)
             continue
-        events.append({"type": "started", "tool": step})
+        job.emit("started", tool=step)
         try:
             state.results[step] = execute(state, step)
         except Exception:
-            events.append({"type": "failed", "tool": step})
-            raise HTTPException(422, {"message": "请检查数值特征、缺失值、离散标签和每类样本量。",
-                                      "events": events}) from None
-        events.append({"type": "completed", "tool": step})
-    return {"events": events, "results": {k: state.results[k] for k in steps},
+            job.emit("failed", tool=step)
+            raise HTTPException(422, "请检查数值特征、缺失值、离散标签和每类样本量。") from None
+        job.emit("completed", tool=step)
+    return {"results": {k: state.results[k] for k in steps},
             "answer": "\n".join(describe(t, state.results[t]) for t in tools)}
+
+
+workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analysis")
+capacity = BoundedSemaphore(8)
+
+
+def process(request, state, job):
+    with sessions.lock:
+        job.status = "running"
+    try:
+        with sessions.lock:
+            sessions.get(request.session_id)
+        output = run(request, state, job)
+        code = 200
+    except HTTPException as exc:
+        code, output = exc.status_code, {"message": exc.detail}
+    except Exception:
+        code, output = 500, {"message": "分析失败，请检查当前数据及配置。"}
+    finally:
+        capacity.release()
+    with sessions.lock:
+        state.busy = False
+        state.touched = monotonic()
+        job.status = "done" if code == 200 else "error"
+        job.output = {**output, "code": code}
+        return job.snapshot()
+
+
+def progress(ticket: Ticket):
+    with sessions.lock:
+        state = sessions.get(ticket.session_id)
+        if not state.job or ticket.job_id != state.job.id:
+            raise HTTPException(404, "任务不存在或已被新一轮替代。")
+        return state.job.snapshot()
 
 
 def ask(request: Ask):
@@ -189,13 +249,16 @@ def ask(request: Ask):
         state = sessions.get(request.session_id)
         if state.busy:
             raise HTTPException(409, "本会话正在执行分析，请稍后再试。")
+        if not capacity.acquire(blocking=False):
+            raise HTTPException(503, "任务队列已满，请稍后重试。")
         state.busy = True
-    try:
-        result = run(request, state)
-        with sessions.lock:
-            sessions.get(request.session_id)
-        return result
-    finally:
-        with sessions.lock:
-            state.busy = False
-            state.touched = monotonic()
+        job = state.job = Job()
+        future = workers.submit(process, request, state, job)
+        if request.background:
+            return JSONResponse(job.snapshot(), status_code=202)
+    result = future.result()
+    with sessions.lock:
+        sessions.get(request.session_id)
+    if result["code"] != 200:
+        raise HTTPException(result["code"], result)
+    return result
