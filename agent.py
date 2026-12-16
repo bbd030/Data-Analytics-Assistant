@@ -15,11 +15,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ml_engine.inspection import inspect_dataset
 from ml_engine.preprocessing import prepare_dataset, Split
 from ml_engine.selection import select_features, selection_plot
+from ml_engine.training import COURSE_GRID, train_xgboost
 from model_check import Config, complete
 
 
@@ -30,11 +31,26 @@ class Parameters(BaseModel):
     folds: int = Field(default=5, ge=2, le=10)
 
 
-Tool = Literal["inspect", "split", "rfecv"]
+class Training(Parameters):
+    grid: dict[str, list[int | float]] = Field(default_factory=lambda: COURSE_GRID)
+
+    @model_validator(mode="after")
+    def check_grid(self):
+        if self.grid.keys() != COURSE_GRID.keys():
+            raise ValueError("需要指定三项网格参数")
+        for key, values in self.grid.items():
+            if (not values or len(set(values)) != len(values)
+                    or not set(values) <= set(COURSE_GRID[key])
+                    or (key != "learning_rate" and not all(type(v) is int for v in values))):
+                raise ValueError("只允许使用课程参数网格的非空子集")
+        return self
+
+
+Tool = Literal["inspect", "split", "rfecv", "train"]
 
 
 class Plan(Parameters):
-    tools: list[Tool] = Field(min_length=1, max_length=3)
+    tools: list[Tool] = Field(min_length=1, max_length=4)
 
 
 class Ask(BaseModel):
@@ -43,7 +59,7 @@ class Ask(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     config: Config
     target: str | None = Field(default=None, min_length=1, max_length=256)
-    parameters: Parameters = Field(default_factory=Parameters)
+    parameters: Training = Field(default_factory=Training)
     background: bool = Field(False, strict=True)
 
 
@@ -79,7 +95,8 @@ class Session:
     busy: bool = False
     job: Job | None = None
     target: str | None = None
-    params: Parameters = field(default_factory=Parameters)
+    params: Training = field(default_factory=Training)
+    model: object | None = None
     split: Split | None = None
     results: dict = field(default_factory=dict)
     artifacts: dict = field(default_factory=dict)
@@ -88,6 +105,7 @@ class Session:
         if target != self.target or params != self.params:
             self.target, self.params = target, params
             self.split = None
+            self.model = None
             self.results.clear()
             self.artifacts.clear()
 
@@ -127,6 +145,7 @@ sessions = Sessions()
 SYSTEM = """你是数值表分类任务规划器。只返回一个 JSON 对象，如 {"tools":["inspect","split"]}。
 inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特征筛选及绘图。可按需组合，依赖自动补齐。
 可选 folds 为 2 至 10 的交叉验证折数，未要求修改时省略。
+train 用已选特征训练 XGBoost 并网格调参。网格由本地配置，不要返回 grid。
 只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
@@ -137,6 +156,7 @@ TERMS = re.compile(
     r"数据|表格|当前表|基本信息|概况|形状|缺失|重复|类别|分布|预览|前五行|编码|标签|分层|划分|切分|拆分|"
     r"训练集|测试集|随机种子|比例|inspect|split|shape|LabelEncoder|stratify|train_test_split|"
     r"特征|选择|筛选|随机森林|递归|消除|交叉验证|RFECV|绘制|可视化|画图|折线图|分数|得分|"
+    r"训练|构建|模型|分类器|建模|网格|搜索|调参|最优参数|XGBoost|GridSearchCV|train|完整流程|全流程|"
     r"诊断|诊疗|治疗|处方|执行代码", re.I)
 OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比例|测试集占比)\s*[为是=:：]?\s*"
                      r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)|"
@@ -152,7 +172,7 @@ def task_summary(text):
 def plan(request, state, target):
     context = {"任务摘要": task_summary(request.question), "已指定目标": bool(target),
                "已完成": list(state.results) if target == state.target else [],
-               "当前参数": state.params.model_dump()}
+               "当前参数": state.params.model_dump(exclude={"grid"})}
     if not context["任务摘要"]:
         raise HTTPException(422, "请描述具体分类任务，例如检查数据或分层划分。")
     try:
@@ -168,7 +188,7 @@ def plan(request, state, target):
         raise HTTPException(422, "未获得有效的分类工具计划，请明确分析任务和参数。") from None
     changes = proposal.model_dump(exclude_unset=True, exclude={"tools"})
     changes.update(request.parameters.model_dump(exclude_unset=True))
-    return proposal.tools, Parameters(**{**state.params.model_dump(), **changes})
+    return proposal.tools, Training(**{**state.params.model_dump(), **changes})
 
 
 plot_lock = Lock()
@@ -227,6 +247,13 @@ def execute(state, tool):
         return {"selected": selector.get_feature_names_out().tolist(),
                 "cv_accuracy": selector.cv_results_["mean_test_score"].tolist(),
                 "artifacts": figures(state, {"rfecv": lambda: selection_plot(selector)})}
+    if tool == "train":
+        selected = state.results["rfecv"]["selected"]
+        search = train_xgboost(state.split, selected, grid=params.grid, folds=params.folds, jobs=1)
+        state.model = search.best_estimator_
+        return {"best_params": search.best_params_, "best_neg_log_loss": float(search.best_score_),
+                "candidates": len(search.cv_results_["params"]), "folds": params.folds,
+                "objective": state.model.objective, "features": selected}
     raise ValueError("不支持的操作")
 
 
@@ -246,7 +273,14 @@ def describe(tool, result):
                 f"交叉验证平均准确率为 {max(result['cv_accuracy']):.2%}。")
 
 
-DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"]}
+    if tool == "train":
+        best = result["best_params"]
+        return (f"XGBoost 在训练集用 {result['folds']} 折交叉验证比较了 {result['candidates']} 组参数，"
+                f"最优组合为 {best['n_estimators']} 棵树、最大深度 {best['max_depth']}、"
+                f"学习率 {best['learning_rate']}。")
+
+
+DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"], "train": ["rfecv"]}
 
 
 def expand(tools):

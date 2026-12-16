@@ -13,6 +13,9 @@ from agent import sessions
 from ml_tests.test_split import example
 
 
+SMALL = {"folds": 2, "grid": {"n_estimators": [100], "learning_rate": [0.1], "max_depth": [3]}}
+
+
 class AgentTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
@@ -128,3 +131,25 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(self.client.post("/api/artifact", json=other).status_code, 404)
         self.ask("split", parameters={"seed": 7})
         self.assertEqual(self.client.post("/api/artifact", json=body).status_code, 404)
+
+    def train(self):
+        reply = self.ask("train", target="label", parameters=SMALL, question="训练 XGBoost")
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return reply.json()
+
+    def test_train_and_reuse(self):
+        result = self.train()
+        self.assertEqual(result["results"]["train"]["candidates"], 1)
+        state = sessions.items[self.key]
+        model = state.model
+        self.assertEqual(list(model.feature_names_in_), ["signal"])
+        self.assertEqual(self.ask("train").json()["events"][-1]["type"], "reused")
+        self.assertIs(state.model, model)
+        self.ask("split", parameters={"folds": 3})
+        self.assertIsNone(state.model)
+        self.assertNotIn("train", state.results)
+
+    def test_invalid_grid(self):
+        for grid in ({}, {**SMALL["grid"], "max_depth": [99999]}, {**SMALL["grid"], "jobs": [5]}):
+            self.assertEqual(self.ask("train", parameters={"grid": grid}).status_code, 422)
+        self.send.assert_not_called()
