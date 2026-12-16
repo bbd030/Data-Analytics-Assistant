@@ -115,3 +115,16 @@ class AgentTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(status["results"]["inspect"]["rows"], 60)
         self.assertEqual(status["events"][-1]["type"], "completed")
+
+    def test_rfecv_and_protected_plots(self):
+        response = self.ask("rfecv", target="label", parameters={"folds": 2})
+        result = response.json()["results"]["rfecv"]
+        self.assertEqual(result["selected"], ["signal"])
+        self.assertEqual(len(result["artifacts"]), 2)
+        for plot, magic in zip(result["artifacts"], [b"\x89PNG", b"%PDF"]):
+            body = dict(session_id=self.key, artifact_id=plot["artifact_id"])
+            self.assertTrue(self.client.post("/api/artifact", json=body).content.startswith(magic))
+            other = dict(body, session_id=self.upload())
+            self.assertEqual(self.client.post("/api/artifact", json=other).status_code, 404)
+        self.ask("split", parameters={"seed": 7})
+        self.assertEqual(self.client.post("/api/artifact", json=body).status_code, 404)

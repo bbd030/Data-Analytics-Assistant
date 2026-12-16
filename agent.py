@@ -1,6 +1,7 @@
 """Bounded local sessions and a closed set of classification operations."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from io import BytesIO
 import json
 import re
 from secrets import token_urlsafe
@@ -9,12 +10,16 @@ from time import monotonic
 from typing import Literal
 
 from fastapi import HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ml_engine.inspection import inspect_dataset
 from ml_engine.preprocessing import prepare_dataset, Split
+from ml_engine.selection import select_features, selection_plot
 from model_check import Config, complete
 
 
@@ -22,13 +27,14 @@ class Parameters(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     seed: int = Field(default=42, ge=0, le=2**32 - 1)
     test_size: float = Field(default=0.2, ge=0.1, le=0.5)
+    folds: int = Field(default=5, ge=2, le=10)
 
 
-Tool = Literal["inspect", "split"]
+Tool = Literal["inspect", "split", "rfecv"]
 
 
 class Plan(Parameters):
-    tools: list[Tool] = Field(min_length=1, max_length=2)
+    tools: list[Tool] = Field(min_length=1, max_length=3)
 
 
 class Ask(BaseModel):
@@ -44,6 +50,11 @@ class Ask(BaseModel):
 class Ticket(BaseModel):
     session_id: str
     job_id: str
+
+
+class Artifact(BaseModel):
+    session_id: str
+    artifact_id: str
 
 
 @dataclass
@@ -71,12 +82,14 @@ class Session:
     params: Parameters = field(default_factory=Parameters)
     split: Split | None = None
     results: dict = field(default_factory=dict)
+    artifacts: dict = field(default_factory=dict)
 
     def configure(self, target, params):
         if target != self.target or params != self.params:
             self.target, self.params = target, params
             self.split = None
             self.results.clear()
+            self.artifacts.clear()
 
 
 class Sessions:
@@ -112,7 +125,8 @@ class Sessions:
 
 sessions = Sessions()
 SYSTEM = """你是数值表分类任务规划器。只返回一个 JSON 对象，如 {"tools":["inspect","split"]}。
-inspect 检查数据，split 标签编码并分层划分。可按需组合，依赖自动补齐。
+inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特征筛选及绘图。可按需组合，依赖自动补齐。
+可选 folds 为 2 至 10 的交叉验证折数，未要求修改时省略。
 只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
@@ -122,9 +136,11 @@ TERMS = re.compile(
     r"不要|不需要|而是|仅|只|再|继续|重新|上一步|上一轮|之前|相同|复用|它的|查看|读取|加载|显示|输出|打印|检查|分析|"
     r"数据|表格|当前表|基本信息|概况|形状|缺失|重复|类别|分布|预览|前五行|编码|标签|分层|划分|切分|拆分|"
     r"训练集|测试集|随机种子|比例|inspect|split|shape|LabelEncoder|stratify|train_test_split|"
+    r"特征|选择|筛选|随机森林|递归|消除|交叉验证|RFECV|绘制|可视化|画图|折线图|分数|得分|"
     r"诊断|诊疗|治疗|处方|执行代码", re.I)
 OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比例|测试集占比)\s*[为是=:：]?\s*"
-                     r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)", re.I)
+                     r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)|"
+                     r"\d{1,2}\s*折|(?:cv|folds)\s*=\s*\d{1,2}(?!\d)", re.I)
 
 
 def task_summary(text):
@@ -155,6 +171,43 @@ def plan(request, state, target):
     return proposal.tools, Parameters(**{**state.params.model_dump(), **changes})
 
 
+plot_lock = Lock()
+
+
+def figures(state, plots):
+    # Matplotlib and SHAP share pyplot's current figure across threads.
+    pending, manifest = {}, []
+    with plot_lock:
+        for name, draw in plots.items():
+            before = set(plt.get_fignums())
+            try:
+                fig = draw()
+                for ext in ("png", "pdf"):
+                    buffer = BytesIO()
+                    fig.savefig(buffer, format=ext, dpi=160, bbox_inches="tight")
+                    key = token_urlsafe()
+                    filename = f"{name}.{ext}"
+                    pending[key] = filename, buffer.getvalue()
+                    manifest.append({"name": filename, "artifact_id": key})
+            finally:
+                for number in set(plt.get_fignums()) - before:
+                    plt.close(number)
+    state.artifacts.update(pending)
+    return manifest
+
+
+def artifact(request: Artifact):
+    with sessions.lock:
+        state = sessions.get(request.session_id)
+        if state.busy:
+            raise HTTPException(409, "请等待分析完成。")
+        if request.artifact_id not in state.artifacts:
+            raise HTTPException(404, "图表不存在或已失效。")
+        filename, content = state.artifacts[request.artifact_id]
+    mime = "image/png" if filename.endswith(".png") else "application/pdf"
+    return Response(content, media_type=mime, headers={"Content-Disposition": f'inline; filename="{filename}"'})
+
+
 def execute(state, tool):
     df, target, params = state.frame, state.target, state.params
     if tool == "inspect":
@@ -167,6 +220,13 @@ def execute(state, tool):
         overlap = df.loc[data.test.index].merge(df.loc[data.train.index].drop_duplicates())
         return {"classes": data.classes, "train_rows": len(data.train), "test_rows": len(data.test),
                 "overlap_rows": len(overlap), "seed": data.seed, "test_size": params.test_size}
+    if tool == "rfecv":
+        if state.split.train.shape[1] == 1:
+            return {"selected": list(state.split.train), "cv_accuracy": [], "artifacts": []}
+        selector = select_features(state.split, folds=params.folds)
+        return {"selected": selector.get_feature_names_out().tolist(),
+                "cv_accuracy": selector.cv_results_["mean_test_score"].tolist(),
+                "artifacts": figures(state, {"rfecv": lambda: selection_plot(selector)})}
     raise ValueError("不支持的操作")
 
 
@@ -179,7 +239,26 @@ def describe(tool, result):
                 f"测试集中与训练集完全相同的记录有 {result['overlap_rows']} 条。")
 
 
-DEPENDENCIES = {"inspect": [], "split": ["inspect"]}
+    if tool == "rfecv":
+        if not result["cv_accuracy"]:
+            return "只有一个输入特征，直接保留，未执行 RFECV。"
+        return (f"RFECV 在训练集选出 {len(result['selected'])} 个特征，"
+                f"交叉验证平均准确率为 {max(result['cv_accuracy']):.2%}。")
+
+
+DEPENDENCIES = {"inspect": [], "split": ["inspect"], "rfecv": ["split"]}
+
+
+def expand(tools):
+    steps = []
+    def visit(tool):
+        if tool not in steps:
+            for dependency in DEPENDENCIES[tool]:
+                visit(dependency)
+            steps.append(tool)
+    for tool in tools:
+        visit(tool)
+    return steps
 
 
 def run(request, state, job):
@@ -192,7 +271,7 @@ def run(request, state, job):
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
     state.configure(target, params)
     job.emit("plan", tools=tools, parameters=params.model_dump(), target=target)
-    steps = dict.fromkeys(step for tool in tools for step in [*DEPENDENCIES[tool], tool])
+    steps = expand(tools)
     for step in steps:
         with sessions.lock:
             sessions.get(request.session_id)
@@ -204,7 +283,7 @@ def run(request, state, job):
             state.results[step] = execute(state, step)
         except Exception:
             job.emit("failed", tool=step)
-            raise HTTPException(422, "请检查数值特征、缺失值、离散标签和每类样本量。") from None
+            raise HTTPException(422, f"{step} 失败，请检查数值特征、缺失值、离散标签和每类样本量是否满足折数。") from None
         job.emit("completed", tool=step)
     return {"results": {k: state.results[k] for k in steps},
             "answer": "\n".join(describe(t, state.results[t]) for t in tools)}

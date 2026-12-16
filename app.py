@@ -11,11 +11,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from model_check import Config, check
-from agent import ask, progress, sessions
+from agent import artifact, ask, progress, sessions
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.post("/api/ask")(ask)
 app.post("/api/progress")(progress)
+app.post("/api/artifact")(artifact)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 web = Path(__file__).parent / "web"
 app.mount("/web", StaticFiles(directory=web))
