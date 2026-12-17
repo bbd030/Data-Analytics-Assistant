@@ -44,6 +44,21 @@ class General(unittest.TestCase):
         sessions.replace(self.sid, self.frame)
         self.assertEqual(self.client.post("/api/ask", json=ticket).status_code, 404)
 
+    def test_missing_mean_contract(self):
+        raw = "内部金额,备注\n10,甲\n,乙\n40,丙\n".encode()
+        upload = self.client.post("/api/upload", files={"file": ("case.csv", raw)}).json()
+        self.assertEqual(upload["fields"][0]["missing"], 1)
+        response = self.ask("result=df['C0'].mean()\nprint(result)", "均值 {{first}}",
+                            session_id=upload["session_id"], question="计算内部金额均值")
+        self.assertEqual(response.json()["answer"], "均值 25.0")
+        bodies = [json.loads(call.args[1][-1]["content"]) for call in self.mock.call_args_list]
+        self.assertEqual(bodies, [
+            {"任务摘要": "均值", "已完成": []},
+            {"任务摘要": "C0 均值", "字段": {"C0": "数值"}, "参数": {}},
+            {"任务摘要": "C0 均值", "结果结构": "单行", "含图": False,
+             "占位符": ["{{rows}}", "{{cols}}", "{{first}}"]},
+        ])
+
     def test_limit(self):
         result = self.ask(*([self.bad]*4)).json()["detail"]
         self.assertEqual(len([e for e in result["events"] if e["type"]=="retry"]), 3)
