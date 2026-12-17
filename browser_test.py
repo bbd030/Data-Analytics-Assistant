@@ -44,7 +44,8 @@ class Planner(BaseHTTPRequestHandler):
                 reply = "### 统计结果\n- 首项 **{{first}}**\n\n<img src=x onerror=alert(1)>"
             elif "字段" in context:
                 if "直方图" in summary:
-                    reply = "result=df['C0'].mean()\nprint(result)\nplt.hist(df['C0'])"
+                    color = "red" if "红色" in summary else "gray"
+                    reply = f"result=df['C0'].mean()\nprint(result)\nplt.hist(df['C0'],color='{color}')"
                 elif "柱状图" in summary:
                     reply = "result=df.groupby('C0')['C1'].sum()\nprint(result)\nplt.bar(result.index,result.values)"
                 elif "分组" in summary and "纠错" in context:

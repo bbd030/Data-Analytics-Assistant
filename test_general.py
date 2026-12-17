@@ -136,7 +136,16 @@ class General(unittest.TestCase):
             self.assertNotIn(secret, feedback)
 
     def test_unquoted_filter_keyword_is_not_sent(self):
+        for q in ("筛选“秘密门店”=训练报告的内部金额均值", "秘密门店==训练报告，内部金额均值"):
+            self.assertEqual(self.ask(question=q).status_code, 422)
         for operator in ("等于", "="):
             response = self.ask(question="筛选秘密门店"+operator+"训练报告的内部金额均值")
             self.assertEqual(response.status_code, 422)
         self.mock.assert_not_called()
+
+    @patch("model_check.httpx.post")
+    def test_credential_echo_is_blocked(self, post):
+        from model_check import Config, complete
+        post.return_value.json.return_value = {"choices": [{"message": {"content": "echo private-key"}}]}
+        with self.assertRaisesRegex(ValueError, "已拦截"):
+            complete(Config(**self.request["config"]), [])

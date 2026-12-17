@@ -49,6 +49,8 @@ def complete(config: Config, messages):
         raise ValueError("无法连接，请检查网络、服务地址和证书。") from None
     except (ValueError, KeyError, IndexError, TypeError):
         raise ValueError("服务未返回有效的 Chat Completions 文本。") from None
+    if key in content:
+        raise ValueError("模型回复包含密钥，已拦截。")
     return content.strip()
 
 

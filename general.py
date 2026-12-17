@@ -47,8 +47,11 @@ def scan(question, frame, vocabulary):
             raise HTTPException(422, "请用成对引号标注文本筛选值。")
         if match.lastindex is None and (match[0] in ("等于", "大于", "小于", "高于", "低于", "超过",
                                                        "不少于", "不超过", "大于等于", "小于等于")
-                                        or match[0] in "=<>" and any(
-                                            question[:match.start()].rstrip().endswith(n) for n in names)):
+                                        or match[0] in "=<>" and not (
+                                            match[0] == "=" and not any(
+                                                question[:match.start()].rstrip().endswith(n) for n in names)
+                                            and re.search(
+                                                r"(?:目标列|目标变量|标签列)\s*$", question[:match.start()]))):
             operand = question[match.end():].lstrip("= ").strip()
             if not operand.startswith(tuple(quotes)) and not re.match(r"-?\d+(?:\.\d+)?", operand):
                 raise HTTPException(422, "文本筛选值请使用成对引号，例如等于“甲”。")
@@ -67,7 +70,9 @@ def projection(question, frame):
         name, literal, number = match.groups()
         if literal is not None:
             literal = literal[1:-1]
-        after_operator = tokens and tokens[-1] in ("等于", "=", "大于", "小于", "超过", ">", "<")
+        after_operator = tokens and tokens[-1] in (
+            "等于", "=", "大于", "小于", "超过", ">", "<", "高于", "低于",
+            "不少于", "不超过", "大于等于", "小于等于")
         if name or (literal in names and names[literal] not in fields and not after_operator):
             tokens.append(fields.setdefault(names[name or literal], f"C{len(fields)}"))
         elif literal is not None or number:
