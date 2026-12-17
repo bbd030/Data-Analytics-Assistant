@@ -219,7 +219,6 @@ def resolve_target(request, state):
 
 def plan(request, state, target):
     context = {"任务摘要": task_summary(request.question, state.frame),
-               "已指定目标": bool(target),
                "已完成": list(state.results) if target == state.target else []}
     if not context["任务摘要"]:
         raise HTTPException(422, "请描述具体分类任务，例如检查数据或分层划分。")
@@ -312,7 +311,8 @@ def run(request, state, job):
     if follow and state.memory:
         tools, params = ["python"], state.params
     elif follow and state.last_tools and target == state.target and not general.CHART.search(request.question):
-        tools, params = list(state.last_tools), state.params
+        tools = list(state.last_tools)
+        params = Training(**{**state.params.model_dump(), **request.parameters.model_dump(exclude_unset=True)})
         if request.question.startswith("继续"):
             order = ("inspect", "split", "rfecv", "train", "report", "confusion", "roc", "shap")
             tools = next(([t] for t in order if t not in state.results), tools)

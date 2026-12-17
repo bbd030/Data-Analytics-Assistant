@@ -22,6 +22,7 @@ corr、plt.hist/scatter/plot/bar/boxplot/pie/title/xlabel/ylabel。图只画一�
 字段是列名字符串，值参数是变量，禁止猜测常量。先过滤后聚合，保留分组键。
 单列柱状图可用 value_counts()，分组柱状图用 plt.bar(result.index, result.values)，横向用 plt.barh。
 支持 plt.figure、plt.grid、plt.tight_layout。颜色翻译为英语。不要用 astype、tolist、show 或属性访问列。
+追加描述统计时沿用筛选及分组，对原分析指标列使用 describe()，以描述统计作为新 result。
 纠错时保留筛选、统计和绘图要求。KeyError 检查列代号及索引，NameError 检查变量。
 如 result = df.groupby('C0')['C1'].sum()。筛选如 df[df['C1'] > V0]。纠错时根据已有代码和异常类型修改。"""
 CONCLUDE = """根据任务和实际结果结构，用简短中文 Markdown 写结论，包含小标题和列表。
@@ -32,8 +33,19 @@ CONCLUDE = """根据任务和实际结果结构，用简短中文 Markdown 写�
 def scan(question, frame, vocabulary):
     names = {str(c): c for c in frame if str(c) in question and str(c)}
     pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True))) or "(?!)"
-    pattern = rf"""({pattern})|[「‘“'"《]([^」’”'"》]*)[」’”'"》]|(-?\d+(?:\.\d+)?)|(?i:{vocabulary})"""
-    return names, re.finditer(pattern, question)
+    quotes = {"「": "」", "‘": "’", "“": "”", "'": "'", '"': '"', "《": "》"}
+    quoted = "|".join(f"{left}[^{right}]*{right}" for left, right in quotes.items())
+    pattern = rf"({pattern})|({quoted})|(-?\d+(?:\.\d+)?)|(?i:{vocabulary})"
+    matches = list(re.finditer(pattern, question))
+    # Reject unmatched delimiters instead of tokenizing pieces of private text.
+    end = 0
+    for match in matches:
+        if any(q in question[end:match.start()] for q in quotes):
+            raise HTTPException(422, "请用成对引号标注文本筛选值。")
+        end = match.end()
+    if any(q in question[end:] for q in quotes):
+        raise HTTPException(422, "请用成对引号标注文本筛选值。")
+    return names, matches
 
 
 def projection(question, frame):
@@ -43,7 +55,10 @@ def projection(question, frame):
     tokens, fields, values = [], {}, {}
     for match in matches:
         name, literal, number = match.groups()
-        if name or literal in names and names[literal] not in fields:
+        if literal is not None:
+            literal = literal[1:-1]
+        after_operator = tokens and tokens[-1] in ("等于", "=", "大于", "小于", "超过", ">", "<")
+        if name or (literal in names and names[literal] not in fields and not after_operator):
             tokens.append(fields.setdefault(names[name or literal], f"C{len(fields)}"))
         elif literal is not None or number:
             alias = f"V{len(values)}"
@@ -68,6 +83,8 @@ def follow_up(question, memory):
     values, previous, aliases = memory
     summary = previous["任务摘要"]
     chart = CHART.search(question)
+    if question.startswith("继续") and "追加描述统计" not in summary:
+        summary += " 追加描述统计"
     if chart:
         summary = CHART.sub("", summary)
         summary = " ".join(summary.split()) + " " + chart[0]

@@ -67,6 +67,7 @@ class General(unittest.TestCase):
         response = self.ask("```python\nresult=df['C0'].sum()\n```", "**{{first}}**",
                             question="“内部金额”求和")
         self.assertIn("11902", response.json()["answer"])
+
     def test_task_keywords_inside_private_names_and_values(self):
         from agent import task_summary
         from general import projection
@@ -91,8 +92,20 @@ class General(unittest.TestCase):
             sent = self.mock.call_args_list[-2].args[1][-1]["content"]
             self.assertIn("V0", sent)
             self.assertIn("柱状图", sent)
+            if q == "继续分析":
+                self.assertIn("追加描述统计", sent)
             for secret in ("秘密门店", "北店", "内部金额", "2062.5", "刚才那个"):
                 self.assertNotIn(secret, sent)
         sid = sessions.replace(self.sid, self.frame)
         response = self.client.post("/api/ask", json={**self.request,"session_id":sid,"question":"刚才那个"})
         self.assertEqual(response.status_code, 422)
+
+    def test_nested_and_unclosed_filter_quotes(self):
+        from agent import task_summary
+        from general import projection
+        from fastapi import HTTPException
+        q = "筛选秘密门店等于“甲'训练报告”的内部金额均值"
+        self.assertNotIn("训练", task_summary(q, self.frame))
+        self.assertEqual(projection(q, self.frame)[1], {"V0": "甲'训练报告"})
+        with self.assertRaises(HTTPException):
+            task_summary("筛选秘密门店等于“训练报告", self.frame)
