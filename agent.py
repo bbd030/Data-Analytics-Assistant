@@ -19,6 +19,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent_tools import execute, describe
+import general
 from ml_engine.preprocessing import Split
 from ml_engine.training import COURSE_GRID
 from model_check import Config, complete
@@ -46,7 +47,7 @@ class Training(Parameters):
         return self
 
 
-Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion", "roc", "shap"]
+Tool = Literal["inspect", "split", "rfecv", "train", "report", "confusion", "roc", "shap", "python"]
 
 
 class Plan(Parameters):
@@ -160,6 +161,7 @@ roc 绘制测试集 ROC 并计算每类和宏平均 AUC。
 shap 计算全表平均绝对贡献、绘制堆叠图和单样本各类别瀑布图，样本位置由本地指定。
 完整流程返回全部八项工具。后续提问只需返回本轮需要的工具。
 只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
+通用统计、均值、分组、求和、条件筛选、非分类绘图仅返回 {"tools":["python"]}，不需要目标。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
 
@@ -201,6 +203,9 @@ def plan(request, state, target):
     context = {"任务摘要": task_summary(request.question), "已指定目标": bool(target),
                "已完成": list(state.results) if target == state.target else [],
                "当前参数": state.params.model_dump(exclude={"grid"})}
+    if general.INTENT.search(request.question) or re.search("筛选|过滤|绘制|画", request.question):
+        context = {"任务摘要": " ".join(m[0] for m in re.finditer(
+            general.WORDS+"|"+TERMS.pattern, request.question, re.I))}
     if not context["任务摘要"]:
         raise HTTPException(422, "请描述具体分类任务，例如检查数据或分层划分。")
     try:
@@ -210,6 +215,8 @@ def plan(request, state, target):
         raise HTTPException(502, str(exc)) from None
     try:
         proposal = Plan.model_validate_json(reply)
+        if "python" in proposal.tools and (proposal.tools != ["python"] or proposal.model_fields_set != {"tools"}):
+            raise ValueError()
         if len(set(proposal.tools)) != len(proposal.tools):
             raise ValueError()
     except ValueError:
@@ -288,6 +295,11 @@ def run(request, state, job):
     target = resolve_target(request, state)
     job.emit("planning")
     tools, params = plan(request, state, target)
+    if tools == ["python"]:
+        def check():
+            with sessions.lock:
+                sessions.get(request.session_id)
+        return general.analyze(request, state, job, complete, check)
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
     position = request.sample_position

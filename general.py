@@ -1,0 +1,115 @@
+"""Alias-only model context and local result substitution."""
+import base64
+import json
+import re
+from secrets import token_urlsafe
+from time import monotonic
+
+from fastapi import HTTPException
+from pandas.api.types import is_numeric_dtype
+
+from sandbox import isolated
+
+INTENT = re.compile(r"均值|平均|分组|求和|合计|总和|总计|中位数|最大值|最小值|标准差|计数|"
+                    r"直方图|分布图|柱状图|散点图|箱线图|饼图|相关性|相关系数|排序|频数|"
+                    r"大于|小于|高于|低于|超过|等于|不少于|不超过|[<>=]|groupby|mean|sum|histogram", re.I)
+WORDS = INTENT.pattern + r"|按|每个|分别|各|筛选|过滤|保留|统计|数量|多少|行数|绘制|画|分布|折线图|条形图|降序|升序|并且|或者|去重|缺失|前|后|蓝色|红色"
+GENERATE = """仅返回 Python 源码，不要代码围栏。按任务摘要及字段代号分析 df，V 开头的值代号是已绑定变量。
+必须赋值 result 为标量、Series 或 DataFrame，同时 print(result)。画图也返回相关统计，如 describe()。
+可用 pd np plt，无导入、循环、文件、网络、反射、函数定义。可用布尔索引、groupby、sum、mean、
+median、min、max、std、size、count、value_counts、reset_index、sort_values、head、describe、
+corr、plt.hist/scatter/plot/bar/boxplot/pie/title/xlabel/ylabel。图只画一张，不调用 show 或 savefig。
+如 result = df.groupby('C0')['C1'].sum()。筛选如 df[df['C1'] > V0]。纠错时根据已有代码和异常类型修改。"""
+CONCLUDE = """根据任务和实际结果结构，用简短中文 Markdown 写结论，包含小标题和列表。
+只引用给出的占位符，**{{first}}** 是首行最后一格，{{rows}} 是结果行数，{{cols}} 是结果列数。
+多行只描述首行示例，不能当作整体结果。不编造数值、趋势或原因。空结果只说明无记录。"""
+
+
+def projection(question, frame):
+    names = {str(c): c for c in frame if str(c) in question and str(c)}
+    if not names or len(names) > 30:
+        raise HTTPException(422, "请在问题中写出当前表的完整字段名，最多 30 列。")
+    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    tokens, fields, values = [], {}, {}
+    for match in re.finditer(f"({pattern})|[「‘“'\"]([^」’”'\"]+)[」’”'\"]|(-?\\d+(?:\\.\\d+)?)|(?:{WORDS})", question):
+        name, literal, number = match.groups()
+        if name:
+            tokens.append(fields.setdefault(names[name], f"C{len(fields)}"))
+        elif literal is not None or number:
+            alias = f"V{len(values)}"
+            values[alias] = literal if literal is not None else float(number) if "." in number else int(number)
+            tokens.append(alias)
+        else:
+            tokens.append(match[0])
+    if not fields:
+        raise HTTPException(422, "请直接写字段名，仅给文本筛选值加引号。")
+    local = frame[list(fields)].rename(columns=fields)
+    context = {"任务摘要": " ".join(tokens),
+               "字段": {c: "数值" if is_numeric_dtype(local[c]) else "文本" for c in local},
+               "参数": {k: "文本" if isinstance(v, str) else "数值" for k, v in values.items()}}
+    return local, values, context, {v: str(k) for k, v in fields.items()}
+
+
+def analyze(request, state, job, complete, check):
+    frame, values, context, aliases = projection(request.question, state.frame)
+
+    def chat(prompt, body):
+        check()
+        try:
+            return complete(request.config, [{"role": "system", "content": prompt},
+                            {"role": "user", "content": json.dumps(body, ensure_ascii=False)}])
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from None
+
+    job.emit("generating", aliases=aliases)
+    for attempt in range(1, 5):
+        code = chat(GENERATE, context)
+        code = re.sub(r"^\x60\x60\x60(?:python|py)?\s*|\s*\x60\x60\x60$", "", code, flags=re.I)
+        check()
+        job.emit("computing", attempt=attempt, source=code[:4000])
+        start = monotonic()
+        try:
+            result = isolated(code, frame, values)
+        except HTTPException as exc:
+            job.emit("failed", attempt=attempt, error=exc.detail, duration_ms=round((monotonic()-start)*1000))
+            raise
+        error = result.get("error")
+        job.emit("attempt", attempt=attempt, stdout=result["stdout"], error=error,
+                 duration_ms=round((monotonic()-start)*1000))
+        if not error:
+            break
+        if attempt == 4:
+            raise HTTPException(422, "初次执行及 3 次纠错均失败，请核对字段和分析条件。")
+        job.emit("retry", attempt=attempt+1)
+        context["纠错"] = {"代码": code, "标准输出": "有输出，内容已隐藏" if result["stdout"] else "无输出",
+                           "异常类型": error}
+    check()
+    table = result["table"]
+    table["columns"] = [aliases.get(str(c), str(c)) for c in table["columns"]]
+    rows, cols = result["shape"]
+    job.emit("concluding", table=table, shape=result["shape"])
+    slots = {"rows": rows, "cols": cols}
+    if rows and cols:
+        slots["first"] = table["data"][0][-1]
+    structure = {"任务摘要": context["任务摘要"], "结果结构": "空" if not rows else "单行" if rows == 1 else "多行",
+                 "含图": bool(result["charts"]), "占位符": ["{{"+k+"}}" for k in slots]}
+    try:
+        template = chat(CONCLUDE, structure)[:2000]
+    except HTTPException as exc:
+        if exc.status_code != 502:
+            raise
+        template = "### 本地计算完成\n模型结论生成失败，请查看结果表。"
+    if not any("{{"+k+"}}" in template for k in slots):
+        template += "\n\n结果共 **{{rows}}** 行。"
+    check()
+    files = []
+    for ext, encoded in result.pop("charts").items():
+        key, name = token_urlsafe(), "analysis." + ext
+        state.artifacts[key] = (name, base64.b64decode(encoded))
+        files.append(dict(name=name, artifact_id=key))
+    old = [k for k, (n, _) in state.artifacts.items() if n.startswith("analysis.")]
+    for k in old[:-16]:
+        del state.artifacts[k]
+    result.update(artifacts=files, template=template, slots=slots, aliases=aliases, source=code)
+    answer = re.sub(r"\{\{(first|rows|cols)\}\}", lambda m: str(slots.get(m[1], "无")), template)
+    return {"answer": answer, "results": {"python": result}}
