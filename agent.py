@@ -161,7 +161,7 @@ train 用已选特征训练 XGBoost 并网格调参。网格由本地配置，�
 report 测试集分类报告、准确率和召回率，confusion 混淆矩阵热力图及误判分析。
 roc 绘制测试集 ROC 并计算每类和宏平均 AUC。
 shap 计算全表平均绝对贡献、绘制堆叠图和单样本各类别瀑布图，样本位置由本地指定。
-完整流程返回全部八项工具。后续提问只需返回本轮需要的工具。
+完整流程必须返回 {"tools":["inspect","split","rfecv","train","report","confusion","roc","shap"]}。后续提问只需返回本轮需要的工具。
 特征筛选、ROC 曲线、混淆矩阵与 SHAP 属于分类。按字段筛选记录、分组聚合、统计图属于 python。
 通用统计、均值、分组、求和、条件筛选、非分类绘图仅返回 {"tools":["python"]}，不需要目标。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
@@ -235,6 +235,9 @@ def plan(request, state, target):
             raise ValueError()
     except ValueError:
         raise HTTPException(422, "未获得有效的分类工具计划，请明确分析任务和参数。") from None
+    if context["任务摘要"] in ("完整流程", "全流程") and "python" not in proposal.tools:
+        # A valid classification plan may still omit an independent branch.
+        proposal.tools = list(DEPENDENCIES)
     changes = {} if proposal.tools == ["python"] else local_options(request.question)
     for name, value in proposal.model_dump(exclude_unset=True, exclude={"tools"}).items():
         if value != changes.get(name, getattr(state.params, name)):

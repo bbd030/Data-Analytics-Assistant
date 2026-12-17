@@ -261,3 +261,9 @@ class AgentTests(unittest.TestCase):
         self.assertIn("split", result["results"])
         self.assertIn("split", self.ask(question="刚才那个").json()["results"])
         self.assertEqual(self.send.call_count, 1)
+
+    def test_complete_workflow_repairs_missing_branch(self):
+        result = self.ask("report", "roc", "shap", question="执行完整流程",
+                          target="label", parameters=SMALL).json()
+        self.assertEqual(list(result["results"]),
+                         ["inspect","split","rfecv","train","report","confusion","roc","shap"])
