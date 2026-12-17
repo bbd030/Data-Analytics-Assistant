@@ -29,7 +29,8 @@ class Planner(BaseHTTPRequestHandler):
             summary = json.loads(messages[-1]["content"])["任务摘要"]
             tools = ["inspect"]
             if "完整流程" in summary:
-                tools = ["inspect","split","rfecv","train","report","confusion","roc","shap"]
+                # Deliberately incomplete. The full-workflow shortcut must fill every branch.
+                tools = ["split"]
             elif "SHAP" in summary:
                 tools = ["shap"]
             elif "划分" in summary:

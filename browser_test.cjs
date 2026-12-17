@@ -12,16 +12,35 @@ const assert=require("node:assert/strict");
       await click("#send");
       await at("#send:enabled").waitFor({timeout:90000});
     };
+    // Delay the last script so a fast upload cannot hide a startup order regression.
+    await page.route("**/web/results.js",async route=>{
+      await new Promise(resolve=>setTimeout(resolve,500));
+      await route.continue();
+    });
     await page.goto("http://127.0.0.1:"+process.argv[2]);
     await at("#preview td").first().waitFor();
     assert.equal(await at("#preview tbody tr").count(),5);
-    assert.equal(await at("#target").inputValue(),"label");
+    assert.equal(await at("#target").inputValue(),"label",await at("#notice").textContent());
     await click("#config");
-    await at("#base").fill("http://127.0.0.1:"+process.argv[3]+"/v1");
+    const fixtureUrl="http://127.0.0.1:"+process.argv[3]+"/v1";
+    const savedConfig=()=>page.evaluate(()=>JSON.parse(localStorage.getItem("yibiao.model")||"{}"));
+    await at("#base").fill(fixtureUrl+"?token=invalid");
     await at("#model").fill("fixture");
     await at("#key").fill("mock");
+    await at("#remember").check();
+    await click("#test");
+    await at("#test:enabled").waitFor();
+    assert.deepEqual(await savedConfig(),{},"Rejected settings must not be saved");
+    await at("#base").fill(fixtureUrl);
+    assert.equal(await at("#key").inputValue(),"");
+    await at("#key").fill("mock");
+    await at("#remember").check();
     await click("#test");
     await at("#result.ok").waitFor();
+    assert.equal((await savedConfig()).api_key,"mock");
+    await at("#remember").uncheck();
+    assert.equal((await savedConfig()).api_key||"","","Forgetting a key must not require a second connection test");
+    assert.equal((await savedConfig()).base_url,fixtureUrl);
     await click("#close");
     const requests=[];
     page.on("request",r=>{
@@ -51,8 +70,12 @@ const assert=require("node:assert/strict");
     assert.match(await at("article").textContent(),/理解需求.*选择工具.*执行计算.*生成结论/s);
     await click("#synthetic");
     await at("article").waitFor({state:"detached"});
+    await click("#params");
+    await at("#position").fill("3");
+    await click("#apply");
     await send("检查数据");
     await send("继续分层划分");
+    assert.match(await at("#conditions").textContent(),/样本 3$/);
     assert.match(await at("#history").innerText(),/训练集 48 条/);
     assert.match(await at("#history").innerText(),/复用 1 步/);
     assert.equal(await at(".answer h3").count(),2);
@@ -75,11 +98,15 @@ const assert=require("node:assert/strict");
       for(const box of (await at("input[name="+name+"]").all()).slice(1)) await box.uncheck();
     }
     await click("#apply");
-    await send("完整流程");
+    await at("#suggestions").getByText("完整流程",{exact:true}).click();
+    assert.match(await at("#question").inputValue(),/完整流程/);
+    await click("#send");
+    await at("#send:enabled").waitFor({timeout:90000});
     const full=at("article").nth(2);
-    assert.equal(await full.locator(".answer strong").first().textContent(),"100.00%");
     assert.equal(await full.locator("details[data-tool]").count(),8);
+    assert.equal(await full.locator(".answer strong").first().textContent(),"100.00%");
     assert.match(await full.locator("[data-tool=report]").textContent(),/100.00%/);
+    assert.match(await full.locator("details[data-tool=shap]").textContent(),/原表第 3 条/);
     for(const key of ["rfecv","confusion","roc","shap"]) {
       await full.locator("details[data-tool="+key+"] summary").click();
     }
@@ -94,7 +121,8 @@ const assert=require("node:assert/strict");
         assert.equal(data.subarray(0,4).toString("hex"),ext==="PNG"?"89504e47":"25504446");
       }
     }
-    await send("SHAP 第 3 条");
+    await send("SHAP 第 4 条");
+    assert.match(await at("#conditions").textContent(),/样本 4$/);
     assert.equal(await full.locator("figure").count(),3);
     assert.match(await at("article:last-child").textContent(),/复用 4 步/);
     await click("#params");
@@ -170,9 +198,11 @@ const assert=require("node:assert/strict");
     await page.waitForFunction(()=>!document.querySelector("article"));
     await page.waitForTimeout(3500);
     assert.equal(await at("article,figure").count(),0);
-    await at("#file").setInputFiles({name:"sample.csv",mimeType:"text/csv",buffer:Buffer.from("x,y\n<img>,1\n")});
+    await at("#file").setInputFiles({name:"sample.csv",mimeType:"text/csv",
+      buffer:Buffer.from("x,y,z\n<img>,-0.00000123456,0.0001\n")});
     await page.getByText("sample.csv").waitFor();
     assert.equal(await at("#preview img").count(),0);
+    assert.deepEqual(await at("#stats tbody td:nth-child(3)").allTextContents(),["-1.2346e-6","0.0001"]);
     await send("刚才那个");
     assert.match(await last.textContent(),/没有可复用/);
     await page.setViewportSize({width:375,height:812});

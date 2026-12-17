@@ -18,7 +18,7 @@ def post(client, path, **kwargs):
     return response
 
 
-def turn(client, session_id, config, question, folder, target=None):
+def request_turn(client, session_id, config, question, target=None):
     ticket = {"session_id": session_id}
     response = post(client, "/api/ask", json=dict(ticket, question=question, target=target,
                     config=config, background=True)).json()
@@ -34,6 +34,10 @@ def turn(client, session_id, config, question, folder, target=None):
     if response["status"] == "error":
         raise ValueError(response["message"])
     print(response["answer"])
+    return response
+
+
+def save_results(client, session_id, response, folder):
     destination = Path(mkdtemp(dir=folder, prefix="turn-"))
     # Keep only local results and events, never save config, question or session identifiers.
     local = {key: response[key] for key in ("answer", "events", "results")}
@@ -48,6 +52,11 @@ def turn(client, session_id, config, question, folder, target=None):
                                               encoding="utf-8")
     print("本轮结果", destination)
     return destination
+
+
+def turn(client, session_id, config, question, folder, target=None):
+    response = request_turn(client, session_id, config, question, target)
+    return save_results(client, session_id, response, folder)
 
 
 def main():
@@ -73,8 +82,11 @@ def main():
         print("请输入分析问题，留空退出。结果和图表仅保存至本地 data 目录。")
         while question := input("问题 > ").strip():
             try:
-                turn(client, data["session_id"], config, question, folder, target)
-                target = None
+                response = request_turn(client, data["session_id"], config, question, target)
+                # Only classification plans bind the target to the server-side session.
+                if any(event["type"] == "plan" for event in response["events"]):
+                    target = None
+                save_results(client, data["session_id"], response, folder)
             except ValueError as exc:
                 print("本轮失败", exc)
 

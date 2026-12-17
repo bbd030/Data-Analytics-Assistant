@@ -7,7 +7,7 @@ const tasks = {
   confusion:["混淆矩阵","绘制混淆矩阵，分析最多的误判方向。"],
   roc:["ROC 曲线","绘制各类别和宏平均 ROC 曲线，输出 AUC。"],
   shap:["SHAP 解释","绘制全表 SHAP 特征贡献图和各类别样本瀑布图。"],
-  all:["完整流程","执行完整流程，从数据检查、分层划分、RFECV、XGBoost 训练到分类报告、混淆矩阵、ROC 和 SHAP。"]
+  all:["完整流程","执行完整流程"]
 };
 const choices = {n_estimators:[100,200,300], max_depth:[3,4,5,6], learning_rate:[0.01,0.02,0.05,0.1]};
 const sizes = grid => Object.values(grid).reduce((n,a)=>n*a.length,1);
@@ -185,18 +185,21 @@ function fold(label) {
 }
 function acceptPlan(plan,turn) {
   const p=plan.parameters;
-  params=p; position=plan.sample_position;
+  params=p;
+  const explainsSample=plan.tools.includes("shap");
+  if(explainsSample) position=plan.sample_position;
   if(plan.target) {
     $("target").value=plan.target;
     $("target").options[0].disabled=true;
   }
   if(lastPlan && (lastPlan.target!==plan.target || JSON.stringify(lastPlan.parameters)!==JSON.stringify(p))) {
     expireCharts();
-  } else if(lastPlan && lastPlan.sample_position!==position) expireCharts("shap");
+  } else if(lastPlan && lastPlan.sample_position!==plan.sample_position) expireCharts("shap");
   lastPlan=plan;
   refresh();
   const info=fold("生效参数与工具计划");
-  info.append(el("p","目标列 "+(plan.target??"未选择")+" · "+summary(p)+" · 样本 "+position),
+  const sampleInfo=explainsSample?" · 样本 "+position:"";
+  info.append(el("p","目标列 "+(plan.target??"未选择")+" · "+summary(p)+sampleInfo),
     el("p",plan.tools.map(k=>tasks[k][0]).join(" → ")),
     el("p","树数 "+p.grid.n_estimators+"　深度 "+p.grid.max_depth+"　学习率 "+p.grid.learning_rate));
   turn.append(info);
@@ -260,4 +263,5 @@ $("ask").onsubmit=e=>{
 $("question").onkeydown=e=>{
   if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing) { e.preventDefault(); $("ask").requestSubmit(); }
 };
-$("synthetic").click();
+// resetAnalysis needs the chart handlers defined by the later deferred script.
+document.addEventListener("DOMContentLoaded",()=> $("synthetic").click(),{once:true});

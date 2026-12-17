@@ -31,6 +31,11 @@ function table(target, titles, rows) {
   }
   box.replaceChildren(t);
 }
+function formatStatistic(value) {
+  if (typeof value !== "number") return value;
+  if (value !== 0 && Math.abs(value) < 0.0001) return value.toExponential(4);
+  return +value.toFixed(4);
+}
 function render(d) {
   $("sheet").replaceChildren(...d.sheets.map(s => new Option(s, s, false, s === d.sheet)));
   const missing = d.fields.reduce((total, field) => total + field.missing, 0);
@@ -46,7 +51,7 @@ function render(d) {
   table("fields", ["列名","数据类型","缺失数"], d.fields.map(f => [f.name,f.type,f.missing]));
   const keys = ["字段","count","mean","std","min","25%","50%","75%","max"];
   table("stats", ["字段","有效数","均值","标准差","最小值","25%","中位数","75%","最大值"],
-    d.stats.map(r => keys.map(k => typeof r[k] === "number" ? +r[k].toFixed(4) : r[k])));
+    d.stats.map(r => keys.map(k => formatStatistic(r[k]))));
   $("notice").textContent = d.warning;
   $("data").hidden = false;
 }
@@ -122,10 +127,28 @@ $("clear").onclick = () => {
   try { localStorage.removeItem(storageKey); $("result").textContent = "配置已清除。"; }
   catch { $("result").textContent = "请在浏览器中清除此网站的存储。"; }
 };
-$("form").oninput = resetStatus;
-$("base").oninput = () => {
+function forgetStoredKey() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(storageKey) || "{}");
+    if (!stored?.api_key) return;
+    // Forget the secret first, even if saving the non-secret preferences fails.
+    localStorage.removeItem(storageKey);
+    localStorage.setItem(storageKey,JSON.stringify({base_url:stored.base_url,model:stored.model}));
+  } catch {
+    try { localStorage.removeItem(storageKey); }
+    catch { $("result").textContent = "无法移除已存密钥，请在浏览器中清除此网站的存储。"; }
+  }
+}
+$("form").oninput = e => {
+  if (e.target === $("remember")) {
+    if (!e.target.checked) forgetStoredKey();
+    return;
+  }
+  resetStatus();
+  if (e.target !== $("base")) return;
   // Never forward a previously saved key to a newly typed service.
   $("key").value = "";
+  if ($("remember").checked) forgetStoredKey();
   $("remember").checked = false;
   mask();
 };
@@ -133,14 +156,16 @@ $("form").onsubmit = async e => {
   e.preventDefault(); resetStatus(); mask();
   const cfg = {base_url:$("base").value.trim(),model:$("model").value.trim(),api_key:$("key").value.trim()};
   let warning = "";
-  try {
-    localStorage.setItem(storageKey,JSON.stringify({...cfg,api_key:$("remember").checked ? cfg.api_key : ""}));
-  } catch { warning = " 浏览器未能保存配置。"; }
   const controls = [...$("form").elements].filter(c => c.id !== "close");
   controls.forEach(c => c.disabled = true);
   $("result").textContent = "正在测试…";
   try {
     const out = await post("/api/test",JSON.stringify(cfg),{"Content-Type":"application/json"});
+    try {
+      const stored = {base_url:cfg.base_url,model:cfg.model};
+      if ($("remember").checked) stored.api_key = cfg.api_key;
+      localStorage.setItem(storageKey,JSON.stringify(stored));
+    } catch { warning = " 浏览器未能保存配置。"; }
     $("result").textContent = "连接成功。模型回复：“" + out.reply + "”" + warning;
     $("dot").className = $("result").className = "ok";
     $("status").textContent = "模型已连接";

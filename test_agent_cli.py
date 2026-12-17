@@ -1,5 +1,5 @@
 """Local HTTP fixture for client integration. No live model or real records."""
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 import json
@@ -7,10 +7,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from agent_cli import turn
+from agent_cli import main, turn
 from app import app
 from ml_tests.test_split import example
 
@@ -34,6 +35,28 @@ class MockPlanner(BaseHTTPRequestHandler):
 
 
 class CliTests(unittest.TestCase):
+    def test_initial_target_survives_general_analysis(self):
+        replies = ['{"tools":["python"]}', "result=df['C0'].mean()", "均值 {{first}}",
+                   '{"tools":["split"]}', '{"tools":["inspect"]}']
+        preview = dict(table={"columns": ["结果"], "data": [[1.0]]}, shape=[1, 1],
+                       charts={}, stdout="1.0")
+        inputs = ["http://localhost", "fixture", "计算 signal 的均值", "分层划分",
+                  "目标列为「signal」，检查数据", ""]
+        with TemporaryDirectory() as tmp, chdir(tmp), patch("agent_cli.httpx") as http, \
+                patch("sys.argv", ["agent_cli.py", "test.csv", "--target", "label"]), \
+                patch("builtins.input", side_effect=inputs), patch("agent_cli.getpass", return_value="mock"), \
+                patch("agent.complete", side_effect=replies), patch("general.isolated", return_value=preview), \
+                redirect_stdout(StringIO()) as output:
+            http.Client.return_value = TestClient(app)
+            example().to_csv("test.csv", index=False)
+            main()
+            self.assertNotIn("本轮失败", output.getvalue())
+            self.assertIn("训练集 48 条", output.getvalue())
+            results = [json.loads(path.read_text(encoding="utf8"))["results"]
+                       for path in Path("data").glob("turn-*/results.json")]
+            self.assertEqual(len(results), 3)
+            self.assertEqual({r["inspect"]["target"] for r in results if "inspect" in r}, {"label", "signal"})
+
     def test_mock_http_two_turns(self):
         with HTTPServer(("127.0.0.1", 0), MockPlanner) as server, TemporaryDirectory() as tmp:
             server.requests = []
