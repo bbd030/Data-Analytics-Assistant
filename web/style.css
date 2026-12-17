@@ -67,3 +67,8 @@ dialog{max-height:90dvh}
 .assistant{height:810px}
 #ask small{font-size:11px}
 }
+
+article ol li{padding:3px 0;font-variant-numeric:tabular-nums}
+article ol summary{font-weight:500;padding:0}
+article ol details div{margin-left:12px;font-size:13px}
+.understanding,.planning,.computing,.concluding{font-weight:650;color:#194944;margin-top:6px}

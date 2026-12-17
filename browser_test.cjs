@@ -23,10 +23,37 @@ const assert=require("node:assert/strict");
     await click("#test");
     await at("#result.ok").waitFor();
     await click("#close");
+    const requests=[];
+    page.on("request",r=>{
+      if(r.url().endsWith("/api/ask")) requests.push(r.postDataJSON());
+      if(r.url().endsWith("/api/progress")) errors.push("unexpected polling");
+    });
+    await page.evaluate(()=>{
+      const original=window.fetch;
+      window.fetch=async(...args)=>{
+        if(args[0]!=="/api/ask") return original(...args);
+        window.fetch=original;
+        const controller=new AbortController();
+        window.disconnect=()=>controller.abort();
+        return original(args[0],{...args[1],signal:controller.signal});
+      };
+    });
+    await at("#question").fill("预览数据");
+    await click("#send");
+    await at("article .planning").waitFor();
+    assert(await at("#send").isDisabled());
+    await page.evaluate(()=>window.disconnect());
+    await at("#send:enabled").waitFor();
+    assert.equal(requests.length,2);
+    assert.deepEqual(requests[1],{session_id:requests[0].session_id,job_id:requests[0].stream_id});
+    assert.match(await at("article").textContent(),/理解需求.*选择工具.*执行计算.*生成结论/s);
+    await click("#synthetic");
+    await at("article").waitFor({state:"detached"});
     await send("检查数据");
     await send("继续分层划分");
     assert.match(await at("#history").innerText(),/训练集 48 条/);
     assert.match(await at("#history").innerText(),/复用 1 步/);
+    await page.screenshot({path:"data/after.png"});
     await click("#params");
     await at("#folds").fill("2");
     for(const name of ["max_depth","learning_rate","n_estimators"]) {
@@ -66,6 +93,7 @@ const assert=require("node:assert/strict");
     await at("#sheet option").nth(1).waitFor({state:"attached"});
     await at("#question").fill("预览数据");
     await click("#send");
+    await at("article .planning").waitFor();
     await at("#sheet").selectOption("每日汇总");
     await page.waitForTimeout(2500);
     assert.equal(await at("article").count(),0);

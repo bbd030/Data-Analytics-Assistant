@@ -46,6 +46,7 @@ function refresh() {
   }
 }
 function resetAnalysis(d, autoTarget) {
+  activeStream?.abort();
   expireCharts();
   profile=d; busy=false; params=defaults; position=2; lastPlan=null;
   $("target").replaceChildren(new Option("仅检查数据",""),...d.fields.map(f=>new Option(f.name,f.name)));
@@ -91,15 +92,73 @@ $("training").onsubmit=e=>{
   position=+$("position").value;
   refresh(); $("options").close();
 };
-const jsonPost=(path,body)=>post("/api/"+path,JSON.stringify(body),{"Content-Type":"application/json"});
-const seconds=ms=>(ms/1000).toFixed(1)+" 秒";
+const seconds=ms=>ms<1000?ms+" 毫秒":(ms/1000).toFixed(1)+" 秒";
+const stages={understanding:"理解需求",planning:"选择工具",computing:"执行计算",concluding:"生成结论"};
 function showEvents(box,job) {
-  const lines=job.events.map(e=>{
-    const step=e.tool?tasks[e.tool][0]:"";
-    const label={planning:"规划任务",plan:"计划已确认",started:"开始",completed:"完成",reused:"复用",failed:"失败"}[e.type];
-    return el("li",seconds(e.elapsed_ms)+"　"+label+" "+step,e.type);
-  });
-  box.replaceChildren(...lines);
+  const events=job.events;
+  for(const e of events.slice(box.childElementCount)) {
+    const label=stages[e.type]??({plan:"计划已确认",started:"开始",completed:"完成",reused:"复用已有结果",failed:"失败"}[e.type]??e.type);
+    const title=label+(e.tool?" · "+tasks[e.tool][0]:"");
+    const line=el("li","",e.type);
+    const duration=e.duration_ms==null?"":" · 耗时 "+seconds(e.duration_ms);
+    const text=seconds(e.elapsed_ms)+"　"+title+duration;
+    if(e.tool && e.parameters) {
+      const detail=fold(text);
+      const names={target:"目标列",seed:"种子",test_size:"测试比例",folds:"折数",grid:"网格",features:"训练特征",inputs:"依赖",sample_position:"样本位置"};
+      for(const [key,value] of Object.entries(e.parameters)) {
+        const v=key==="inputs"?value.map(k=>tasks[k][0]).join("、"):typeof value==="object"&&value?JSON.stringify(value):value;
+        detail.append(el("div",names[key]+"　"+(v==="" || v==null?"无":v)));
+      }
+      line.append(detail);
+    } else line.textContent=text;
+    box.append(line);
+  }
+}
+let activeStream;
+async function* snapshots(body,signal) {
+  const response=await fetch("/api/ask",{method:"POST",signal,body:JSON.stringify(body),
+    headers:{"Content-Type":"application/json",Accept:"text/event-stream"}});
+  if(!response.ok) {
+    const error=await response.json();
+    throw Object.assign(Error(error.detail),{code:response.status});
+  }
+  if(!response.headers.get("content-type")?.startsWith("text/event-stream")) throw Error("流格式错误");
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer="";
+  try {
+    while(true) {
+      let timer;
+      const next=await Promise.race([reader.read(),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error("连接超时")),30000);
+      })]).finally(()=>clearTimeout(timer));
+      if(next.done) throw Error("连接中断");
+      buffer+=next.value;
+      const frames=buffer.split(/\r?\n\r?\n/);
+      buffer=frames.pop();
+      for(const frame of frames) {
+        const data=frame.split(/\r?\n/).filter(l=>l.startsWith("data:")).map(l=>l.slice(5)).join("\n");
+        if(data) yield JSON.parse(data);
+      }
+    }
+  } finally { reader.cancel().catch(()=>{}); }
+}
+async function* follow(body,status,signal) {
+  const ticket={session_id:body.session_id,job_id:body.stream_id};
+  for(let attempt=0;!signal.aborted;attempt++) {
+    try {
+      for await(const job of snapshots(attempt?ticket:body,signal)) {
+        if(job.job_id!==ticket.job_id) throw Error("任务编号不一致");
+        yield job;
+        if(["done","error"].includes(job.status)) return;
+      }
+    } catch(err) {
+      if(signal.aborted) return;
+      if(err.code>=400) throw err;
+      if(attempt>=3) throw Error("连接中断，无法确认执行结果。请检查本机服务后再试。");
+      status.textContent="连接中断，正在恢复原任务…";
+      await new Promise(resolve=>setTimeout(resolve,500*2**attempt));
+    }
+  }
 }
 function fold(label) {
   const d=el("details","");
@@ -137,12 +196,13 @@ async function analyze(question,config) {
   historyBox.append(turn); historyBox.scrollTop=turn.offsetTop;
   $("question").value="";
   lockControls();
-  let job;
+  activeStream=new AbortController();
   try {
     const sample=question.match(/第\s*(\d+)\s*(?:个|条|行)/);
-    job=await jsonPost("ask",{session_id:sid,config,question,background:true,
-      target:$("target").value||null,parameters:params,sample_position:sample?Number(sample[1]):position});
-    while(sid===sessionId) {
+    const body={session_id:sid,config,question,stream_id:crypto.randomUUID(),
+      target:$("target").value||null,parameters:params,sample_position:sample?Number(sample[1]):position};
+    for await(const job of follow(body,status,activeStream.signal)) {
+      if(sid!==sessionId) return;
       showEvents(list,job);
       const plan=job.events.find(e=>e.type==="plan");
       if(plan && !turn.dataset.planned) {
@@ -156,15 +216,8 @@ async function analyze(question,config) {
         return;
       }
       const last=job.events.at(-1);
-      status.textContent=(job.status==="queued"?"排队中":last?.tool?tasks[last.tool][0]:"规划中")+" · "+seconds(job.elapsed_ms);
-      await new Promise(resolve=>setTimeout(resolve,950));
-      if(sid!==sessionId) return;
-      try { job=await jsonPost("progress",{session_id:sid,job_id:job.job_id}); }
-      catch(err) {
-        if(err.code) throw err;
-        status.textContent="连接中断，正在重新查询进度…";
-        await new Promise(resolve=>setTimeout(resolve,2000));
-      }
+      const stage=stages[job.events.findLast(e=>stages[e.type])?.type]??"排队中";
+      status.textContent=(last?.tool?tasks[last.tool][0]:stage)+" · "+seconds(job.elapsed_ms);
     }
   } catch(err) {
     if(sid!==sessionId) return;
