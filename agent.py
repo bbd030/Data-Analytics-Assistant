@@ -119,6 +119,7 @@ class Session:
             self.results.clear()
             self.artifacts.clear()
             self.sample_position = 2
+            self.last_tools = ()
 
 
 class Sessions:
@@ -167,7 +168,7 @@ shap 计算全表平均绝对贡献、绘制堆叠图和单样本各类别瀑布
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
 
-# Only task vocabulary and explicit numeric options may leave the machine.
+# Numeric options are parsed locally and never included in planner messages.
 TERMS = re.compile(
     r"不要|不需要|而是|仅|只|再|继续|重新|上一步|上一轮|之前|相同|复用|它的|查看|读取|加载|显示|输出|打印|检查|分析|"
     r"数据|表格|当前表|基本信息|概况|形状|缺失|重复|类别|分布|预览|前五行|编码|标签|分层|划分|切分|拆分|"
@@ -179,9 +180,11 @@ TERMS = re.compile(
     r"classification_report|recall|precision|accuracy|confusion_matrix|F1|最低|最高|ROC|AUC|宏平均|曲线|"
     r"SHAP|解释|贡献度|贡献|重要性|样本|瀑布图|堆叠|条形图|"
     r"诊断|诊疗|治疗|处方|执行代码", re.I)
-OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比例|测试集占比)\s*[为是=:：]?\s*"
-                     r"(?:0?\.\d{1,3}|\d{1,4}%?)(?![\d.])|[1-9]\s*[:：∶]\s*[1-9](?!\d)|"
-                     r"\d{1,2}\s*折|(?:cv|folds)\s*=\s*\d{1,2}(?!\d)", re.I)
+OPTIONS = re.compile(
+    r"(?P<name>seed|random_state|随机种子|test_size|测试集比例|测试集占比|cv|folds)\s*[为是=:：]?\s*"
+    r"(?P<number>[+-]?(?:\d+(?:\.\d+)?|\.\d+))(?P<percent>[%％]?)"
+    r"|(?<![\d.])(?P<train>\d+)\s*[:：∶]\s*(?P<test>\d+)(?![\d.])"
+    r"|(?<![\d.])(?P<folds>[+-]?\d+)\s*折", re.I)
 
 
 def task_summary(text, frame):
@@ -191,17 +194,25 @@ def task_summary(text, frame):
 
 def local_options(question):
     changes = {}
-    for match in OPTIONS.finditer(question):
-        term = match[0].lower()
-        numbers = re.findall(r"\d*\.\d+|\d+", term)
-        if len(numbers) == 2:
-            changes["test_size"] = int(numbers[1]) / sum(map(int, numbers))
-        elif term.startswith(("seed", "random_state", "随机种子")):
-            changes["seed"] = float(numbers[0])
-        elif term.startswith(("test_size", "测试集")):
-            changes["test_size"] = float(numbers[0]) / (100 if "%" in term else 1)
+    # Quoted column names and filter values are never training instructions.
+    for match in OPTIONS.finditer(re.sub(general.QUOTED, " ", question)):
+        name = (match["name"] or "").lower()
+        if match["train"]:
+            if (len(match["train"]) > 1 or len(match["test"]) > 1) and not re.search(
+                    r"(?:按|比例|分成|划分为)\s*$", match.string[:match.start()]):
+                continue
+            train, test = int(match["train"]), int(match["test"])
+            if not train or not test:
+                raise HTTPException(422, "训练集和测试集比例都应大于零。")
+            changes["test_size"] = test / (train + test)
+        elif name in ("test_size", "测试集比例", "测试集占比"):
+            changes["test_size"] = float(match["number"]) / (100 if match["percent"] else 1)
         else:
-            changes["folds"] = int(numbers[0])
+            number = match["number"] or match["folds"]
+            if match["percent"] or "." in number:
+                raise HTTPException(422, "随机种子和折数须为整数。")
+            key = "seed" if name in ("seed", "random_state", "随机种子") else "folds"
+            changes[key] = int(number)
     return changes
 
 
@@ -239,12 +250,12 @@ def plan(request, state, target):
         # A valid classification plan may still omit an independent branch.
         proposal.tools = list(DEPENDENCIES)
     changes = {} if proposal.tools == ["python"] else local_options(request.question)
+    changes.update(request.parameters.model_dump(exclude_unset=True))
     for name, value in proposal.model_dump(exclude_unset=True, exclude={"tools"}).items():
         if value != changes.get(name, getattr(state.params, name)):
             raise HTTPException(422, "模型建议修改未指定的训练条件，请明确参数后重试。")
-    changes.update(request.parameters.model_dump(exclude_unset=True))
     try:
-        return proposal.tools, Training.model_validate({**state.params.model_dump(), **changes}, strict=False)
+        return proposal.tools, Training.model_validate({**state.params.model_dump(), **changes})
     except ValueError:
         raise HTTPException(422, "请核对随机种子、测试集比例和折数。") from None
 
@@ -371,7 +382,7 @@ def run(request, state, job):
             job.emit("failed", tool=step, duration_ms=round((monotonic()-started)*1000))
             hint = {
                 "inspect": "请确认当前表至少有一行记录，且特征与目标列同时存在。",
-                "split": "特征须为有限数值且全表无缺失，请确认标签离散并且各类足够分层。",
+                "split": "特征须为有限数值且全表无缺失，请确认标签离散、类型一致并且各类足够分层。",
                 "rfecv": "请确认训练集中每类记录数不少于折数，或降低 folds。",
                 "train": "请检查各类训练记录数和特征名，XGBoost 不支持列名包含 [、] 或 <。",
                 "shap": "请检查样本位置、解释库与可用内存。",

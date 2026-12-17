@@ -143,6 +143,71 @@ class General(unittest.TestCase):
             self.assertEqual(response.status_code, 422)
         self.mock.assert_not_called()
 
+    def test_ambiguous_text_filters_fail_before_routing(self):
+        for phrase in ("为训练报告", "是红色", "不为训练报告", "!=训练报告", "等于123训练报告",
+                       "等于“甲“训练”报告”", "等于“甲”报告”", "等于“甲」报告", '等于"甲"训练"报告"',
+                       "等于▶训练报告", "等于1e500"):
+            with self.subTest(phrase=phrase):
+                r = self.ask(question=f"筛选秘密门店{phrase}的内部金额均值")
+                self.assertEqual(r.status_code, 422)
+        self.mock.assert_not_called()
+
+    def test_comparisons_and_repeated_quoted_fields(self):
+        from general import projection
+        for op in ("不等于", "不是", "不为", "!=", "≠", "<>"):
+            with self.subTest(op=op):
+                _, values, ctx, aliases = projection(f"秘密门店{op}“内部金额”的内部金额均值", self.frame)
+                self.assertEqual(ctx["任务摘要"], "C0 不等于 V0 C1 均值")
+                self.assertEqual(values, {"V0": "内部金额"})
+                self.assertEqual(aliases, {"C0": "秘密门店", "C1": "内部金额"})
+        question = "“内部金额” >= -1e-7 且“内部金额”不大于.5，求“内部金额”均值"
+        _, values, ctx, aliases = projection(question, self.frame)
+        self.assertEqual(ctx["任务摘要"], "C0 大于等于 V0 并且 C0 小于等于 V1 C0 均值")
+        self.assertEqual(values, {"V0": -1e-7, "V1": .5})
+        self.assertEqual(aliases, {"C0": "内部金额"})
+
+    def test_target_and_numeric_filter_phrases(self):
+        from agent import task_summary
+        from general import projection
+        for phrase in ("目标列为秘密门店", "目标列是「秘密门店」", "目标列=秘密门店"):
+            self.assertIn("划分", task_summary(phrase+"，分层划分", self.frame))
+        self.assertIn("均值", task_summary("内部金额是多少，求均值", self.frame))
+        for phrase in ("内部金额大于10元的均值", "内部金额>10求和", "内部金额>=10 且内部金额<20",
+                       "内部金额大于10小于20的均值", "内部金额>10."):
+            self.assertEqual(projection(phrase, self.frame)[1]["V0"], 10)
+
+    def test_column_named_like_target_directive_is_still_private(self):
+        from agent import task_summary
+        from fastapi import HTTPException
+        frame = pd.DataFrame({"标签列": ["训练报告"], "金额": [20]})
+        for op in ("=", "为", "是"):
+            with self.assertRaises(HTTPException):
+                task_summary(f"筛选标签列{op}训练报告的金额均值", frame)
+
+    def test_percentage_filter(self):
+        from general import projection
+        _, values, context, _ = projection("内部金额大于10%的均值", self.frame)
+        self.assertEqual(values, {"V0": .1})
+        self.assertNotIn("10", str(context))
+
+    def test_filtered_mean_nulls_and_small_numbers(self):
+        from general import check_filtered_mean
+        frame = pd.DataFrame({"C0": ["a", "b"], "C1": pd.array([None, 1e-11], dtype="Float64")})
+        def check(op, result):
+            return check_filtered_mean(f"C0 {op} V0 C1 均值", frame, {"V0": "a"}, {"data": [[result]]})
+        self.assertIsNone(check("等于", None))
+        self.assertEqual(check("等于", 0), "FilteredMeanMismatch")
+        self.assertEqual(check("不等于", 0), "FilteredMeanMismatch")
+        self.assertIsNone(check("不等于", 1e-11))
+
+    @patch("general.isolated")
+    def test_missing_scalar_has_readable_local_placeholder(self, isolated):
+        isolated.return_value = dict(stdout="", table={"columns": ["结果"], "data": [[None]]},
+                                     shape=[1, 1], charts={})
+        result = self.ask("result=df['C0'].mean()", "均值 {{first}}", question="内部金额均值").json()
+        self.assertEqual(result["answer"], "均值 无")
+        self.assertIsNone(result["results"]["python"]["table"]["data"][0][0])
+
     @patch("model_check.httpx.post")
     def test_credential_echo_is_blocked(self, post):
         from model_check import Config, complete

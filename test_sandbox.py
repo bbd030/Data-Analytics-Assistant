@@ -18,6 +18,30 @@ plt.bar(result.index, result.values)""", self.df, {"V0": 1})
         self.assertEqual(set(r["charts"]), {"png", "pdf"})
         self.assertIn("6", r["stdout"])
 
+    def test_precision_missing_and_group_keys(self):
+        df = pd.DataFrame({"C0": ["a", "a", "b"], "C1": [1e-16, None, 1.12345678912345]})
+        r = isolated("result=df.groupby('C0')[['C1']].mean()", df, {})
+        self.assertEqual(r["table"]["columns"], ["C0", "C1"])
+        self.assertEqual(r["table"]["data"], [["a", 1e-16], ["b", 1.12345678912345]])
+        self.assertEqual(r["shape"], [2, 2])
+
+    def test_non_finite_input_is_not_silently_dropped(self):
+        with self.assertRaises(HTTPException) as exc:
+            isolated("result=df['C0'].mean()", pd.DataFrame({"C0": [1, float("inf")]}), {})
+        self.assertEqual(exc.exception.status_code, 422)
+
+    def test_missing_dates(self):
+        df = pd.DataFrame({"C0": [pd.Timestamp("2026-01-01"), pd.NaT]})
+        result = isolated("result=df['C0'].isna().sum()", df, {})
+        self.assertEqual(result["table"]["data"], [[1]])
+
+    def test_aggregate_names_are_restricted(self):
+        self.assertEqual(isolated("result=df['C1'].agg(['min','max'])", self.df, {})["table"]["data"],
+                         [["min", 1], ["max", 6]])
+        with self.assertRaises(HTTPException) as exc:
+            isolated("result=df['C1'].agg('unique')", self.df, {})
+        self.assertEqual(exc.exception.status_code, 422)
+
     def test_restricted(self):
         for code in ["import os", "result = pd.read_csv('/etc/passwd')", "print(df.__class__)",
                      "df.to_csv('/tmp/a')", "open('x')", "import socket", "import subprocess"]:

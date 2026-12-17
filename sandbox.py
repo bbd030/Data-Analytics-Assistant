@@ -1,11 +1,13 @@
 """Only a local Linux Docker engine may receive the projected table."""
 import base64
+from datetime import date, time
 import json
 from pathlib import Path
 import secrets
 import subprocess
 import sys
 
+import pandas as pd
 from fastapi import HTTPException
 
 ENGINE = "npipe:////./pipe/dockerDesktopLinuxEngine" if sys.platform == "win32" else "unix:///var/run/docker.sock"
@@ -14,14 +16,26 @@ WORKER = Path(__file__).with_name("isolated_worker.py").read_bytes()
 BOOT = "import base64;exec(base64.b64decode('" + base64.b64encode(WORKER).decode() + "'))"
 
 
+def json_value(value):
+    if pd.isna(value):
+        return None
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    return value
+
+
 def isolated(code, frame, values, timeout=20):
     if len(code) > 4000:
         raise HTTPException(422, "代码过长，已拒绝。")
-    data = frame.to_json(orient="columns", date_format="iso")
-    if len(data) > 16000000:
+    # pandas.to_json rounds small measurements and turns infinities into missing values.
+    data = {key: [json_value(v) for v in series.tolist()] for key, series in frame.items()}
+    try:
+        payload = json.dumps(dict(code=code, values=values, data=data), ensure_ascii=False,
+                             allow_nan=False, separators=(",", ":")).encode()
+    except (TypeError, ValueError):
+        raise HTTPException(422, "请检查所选字段的无穷值和不支持的数据类型。") from None
+    if len(payload) > 16000000:
         raise HTTPException(422, "数据过大，请缩小分析范围。")
-    payload = json.dumps(dict(code=code, values=values,
-                              data={k: list(v.values()) for k, v in json.loads(data).items()})).encode()
     name = "analysis-" + secrets.token_hex(12)
     args = DOCKER + ["run", "--name", name, "--pull=never", "--rm", "-i", "--network=none",
                      "--read-only", "--user=65534:65534", "--cap-drop=ALL",

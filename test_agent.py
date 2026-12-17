@@ -103,6 +103,28 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(state.model)
         self.assertFalse(state.artifacts)
         self.assertNotIn("report", state.results)
+        self.assertEqual(self.ask(question="刚才那个").status_code, 422)
+        self.assertFalse(state.last_tools)
+
+    def test_long_seed_and_explicit_parameters(self):
+        result = self.ask("split", target="label", question="按 7:3 分层划分，随机种子 123456").json()
+        self.assertEqual(result["results"]["split"]["seed"], 123456)
+        self.plan = {"tools": ["split"], "seed": 77}
+        response = self.client.post("/api/ask", json=dict(session_id=self.key, config=self.config,
+                                    question="分层划分", parameters={"seed": 77}))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["results"]["split"]["seed"], 77)
+        for option in ("seed=-1", "随机种子4294967296", "测试集比例0.01", "folds=100"):
+            with self.subTest(option=option):
+                self.assertEqual(self.ask("split", question="分层划分，"+option).status_code, 422)
+        self.assertEqual(sessions.items[self.key].params.seed, 77)
+
+    def test_local_options_ignore_quoted_names_and_times(self):
+        result = self.ask("split", target="label", question="12:30，检查「seed50」，分层划分").json()
+        self.assertEqual(result["results"]["split"]["seed"], 42)
+        result = self.ask("split", target="label", question="seed=12345划分，cv=3分层划分").json()
+        self.assertEqual(result["results"]["split"]["seed"], 12345)
+        self.assertEqual(sessions.items[self.key].params.folds, 3)
 
     def test_switch_during_planning(self):
         started, release = Event(), Event()

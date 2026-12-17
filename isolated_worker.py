@@ -25,6 +25,18 @@ methods = set("""groupby mean sum min max nunique median std var quantile count 
     figure xticks yticks DataFrame Series sqrt log where""".split())
 calls = dict(len=len, round=round, abs=abs, sum=sum, min=min, max=max)
 output = io.StringIO()
+aggregations = {"mean", "sum", "min", "max", "nunique", "median", "std", "var", "count", "size"}
+
+
+def safe_aggregation(node):
+    # pandas also accepts method names as strings. Only permit literal reducers.
+    if isinstance(node, ast.Constant):
+        return node.value in aggregations
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return all(safe_aggregation(item) for item in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(safe_aggregation(item) for item in node.values)
+    return False
 
 
 def display(*args):
@@ -34,9 +46,13 @@ def display(*args):
 
 def analyze(payload):
     tree = ast.parse(payload["code"])
+    safe_calls = {call.func for call in ast.walk(tree) if isinstance(call, ast.Call)
+                  and isinstance(call.func, ast.Attribute) and call.func.attr == "agg"
+                  and len(call.args) == 1 and not call.keywords and safe_aggregation(call.args[0])}
     for node in ast.walk(tree):
         if (not isinstance(node, allowed)
                 or isinstance(node, ast.Attribute) and node.attr not in methods
+                or isinstance(node, ast.Attribute) and node.attr == "agg" and node not in safe_calls
                 or isinstance(node, ast.Name) and node.id.startswith("_")
                 or isinstance(node, ast.keyword) and (not node.arg or node.arg.startswith("_"))
                 or isinstance(node, ast.Call) and not (isinstance(node.func, ast.Attribute)
@@ -47,12 +63,16 @@ def analyze(payload):
     exec(compile(tree, "<analysis>", "exec"), env)
     result = env["result"]
     if isinstance(result, pd.Series):
-        result = result.reset_index()
+        result = result.reset_index(allow_duplicates=True)
     elif not isinstance(result, pd.DataFrame):
         result = pd.DataFrame({"结果": [result]})
+    elif any(name is not None for name in result.index.names) or not result.index.equals(pd.RangeIndex(len(result))):
+        # Group keys and correlation labels are part of the answer.
+        result = result.reset_index(allow_duplicates=True)
     preview = result.iloc[:50, :15]
-    table = json.loads(preview.to_json(orient="split", index=False, date_format="iso"))
-    if len(json.dumps(table)) > 64000:
+    cells = preview.astype(object).where(preview.notna(), None)
+    table = {"columns": [str(col) for col in preview.columns], "data": cells.values.tolist()}
+    if len(json.dumps(table, allow_nan=False)) > 64000:
         return {"blocked": True}
     charts = {}
     if plt.get_fignums():
