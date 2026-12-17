@@ -67,6 +67,20 @@ class DataTests(unittest.TestCase):
         self.assertEqual(d["stats"], [])
         self.assertEqual(d["rows"], 2)
 
+    def test_reject_ambiguous_headers_and_implicit_index(self):
+        book = io.BytesIO()
+        pd.DataFrame([[1, 2]], columns=["x", "x"]).to_excel(book, index=False, engine="openpyxl")
+        for name, raw in [("d.csv", b"x,x\n1,2"), ("d.xlsx", book.getvalue()),
+                          ("shifted.csv", b"x,y\n1,2,3\n4,5,6")]:
+            with self.subTest(name=name):
+                self.assertEqual(self.upload(name, raw).status_code, 400)
+        self.assertEqual(self.upload("valid.csv", b'"x,y",x,x.1\n1,2,3').status_code, 200)
+
+    def test_tiny_value_preview(self):
+        result = self.upload("tiny.csv", b"x\n1e-16\n").json()
+        self.assertEqual(result["preview"][0]["x"], 1e-16)
+        self.assertEqual(result["stats"][0]["mean"], 1e-16)
+
     def test_empty_and_bad_file(self):
         self.assertIn("空表", self.upload("empty.csv", b"").json()["detail"])
         self.assertIn("空表", self.upload("header.csv", b"a,b\n").json()["warning"])

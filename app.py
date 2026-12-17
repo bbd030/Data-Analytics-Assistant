@@ -12,6 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from model_check import Config, check
 from agent import artifact, ask, progress, sessions
+from ml_engine.tables import TableFormatError, check_header, read_csv
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.post("/api/ask")(ask)
@@ -74,8 +75,7 @@ def read_table(raw, ext, sheet):
             raise ValueError()
         for encoding in ("utf-8-sig", "gb18030"):
             try:
-                return pd.read_csv(BytesIO(raw), encoding=encoding, keep_default_na=False,
-                                   na_values=[""], low_memory=False), ["CSV"], "CSV"
+                return read_csv(BytesIO(raw), encoding), ["CSV"], "CSV"
             except UnicodeDecodeError:
                 continue
         raise HTTPException(400, "无法识别编码，请另存为 UTF-8 CSV。")
@@ -88,7 +88,8 @@ def read_table(raw, ext, sheet):
         selected = sheet or names[0]
         if selected not in names:
             raise HTTPException(400, "找不到所选工作表，请重新选择。")
-        return book.parse(selected, keep_default_na=False, na_values=[""]), names, selected
+        check_header(pd.read_excel(book, sheet_name=selected, header=None, nrows=1, keep_default_na=False))
+        return pd.read_excel(book, sheet_name=selected, keep_default_na=False, na_values=[""]), names, selected
 
 
 def records(df):
@@ -104,6 +105,8 @@ def profile(file, sheet=None, session_id=None):
         raise HTTPException(413, "文件超过 25 MB，请先拆分。")
     try:
         df, names, selected = read_table(raw, ext, sheet)
+    except TableFormatError as exc:
+        raise HTTPException(400, str(exc)) from None
     except pd.errors.EmptyDataError:
         raise HTTPException(400, "空表，没有可分析的记录。") from None
     except HTTPException:

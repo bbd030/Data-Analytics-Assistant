@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import pandas as pd
 
 from .evaluation import confusion_plot, evaluate_model
 from .explanation import contribution_plot, explain_model, waterfall_plot
@@ -17,6 +16,7 @@ from .preprocessing import prepare_dataset
 from .roc import roc_plot
 from .selection import select_features, selection_plot
 from .training import train_xgboost
+from .tables import read_csv
 
 
 def save_plot(fig, folder, name):
@@ -32,11 +32,15 @@ def run(frame, target, folder, jobs):
     data = prepare_dataset(frame, target)
     summary.update(classes=data.classes, train_rows=len(data.train), test_rows=len(data.test),
                    seed=data.seed, test_size=0.2, folds=5)
-    print("RFECV", len(data.train), len(data.test), flush=True)
-    selector = select_features(data)
-    columns = selector.get_feature_names_out().tolist()
-    summary.update(selected=columns, cv_accuracy=selector.cv_results_["mean_test_score"].tolist())
-    save_plot(selection_plot(selector), folder, "rfecv")
+    if data.train.shape[1] == 1:
+        columns = list(data.train)
+        summary.update(selected=columns, cv_accuracy=[])
+    else:
+        print("RFECV", len(data.train), len(data.test), flush=True)
+        selector = select_features(data)
+        columns = selector.get_feature_names_out().tolist()
+        summary.update(selected=columns, cv_accuracy=selector.cv_results_["mean_test_score"].tolist())
+        save_plot(selection_plot(selector), folder, "rfecv")
     print("GridSearchCV", len(columns), "features", flush=True)
     search = train_xgboost(data, columns, jobs=jobs)
     model = search.best_estimator_
@@ -65,7 +69,7 @@ def main():
     args = parser.parse_args()
     if args.output.exists():
         parser.error("输出目录已存在，请指定新目录以保留已有结果")
-    frame = pd.read_csv(args.csv)
+    frame = read_csv(args.csv)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=args.output.parent) as staging:
         folder = Path(staging) / "results"

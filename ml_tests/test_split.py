@@ -21,3 +21,8 @@ class SplitTests(unittest.TestCase):
     def test_missing(self):
         with self.assertRaises(ValueError):
             prepare_dataset(example().mask(lambda frame: frame == 0), "label")
+
+    def test_mixed_labels_rejected_before_encoding(self):
+        frame = pd.DataFrame({"x": range(20), "y": [1, "1"] * 10})
+        with self.assertRaisesRegex(ValueError, "标签类型"):
+            prepare_dataset(frame, "y")

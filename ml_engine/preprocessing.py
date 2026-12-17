@@ -23,6 +23,8 @@ class Split:
 
 def prepare_dataset(frame: pd.DataFrame, target: str, *, seed=42, test_size=0.2) -> Split:
     info = inspect_dataset(frame, target)
+    if info["mixed_label_types"]:
+        raise ValueError("请先统一目标列中的标签类型，再进行分类划分")
     if info["non_numeric_features"] or info["infinite_values"] or any(info["missing"].values()):
         raise ValueError("请先处理非数值特征、缺失值和无穷值")
     if type_of_target(frame[target]) not in ("multiclass", "binary"):

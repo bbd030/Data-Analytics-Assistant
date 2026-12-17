@@ -9,6 +9,13 @@ def inspect_dataset(frame: pd.DataFrame, target: str) -> dict:
         raise ValueError("需要唯一列名和有效的目标列")
     if frame.empty or len(frame.columns) < 2:
         raise ValueError("至少需要一行数据、一列特征和一列标签")
+    mixed = pd.api.types.infer_dtype(frame[target], skipna=True).startswith("mixed")
+    if mixed:
+        # Preserve both 1 vs True in duplicate checks and 1 vs "1" in JSON keys.
+        frame = frame.copy(deep=False)
+        frame[target] = frame[target].map(
+            lambda value: f"{value}（{type(value).__name__}）", na_action="ignore"
+        )
     features = frame.drop(columns=target)
     numeric = features.select_dtypes(include="number")
     unique_rows = frame.drop_duplicates()
@@ -19,6 +26,7 @@ def inspect_dataset(frame: pd.DataFrame, target: str) -> dict:
         "rows": len(frame),
         "target": target,
         "features": list(features.columns),
+        "mixed_label_types": mixed,
         "class_counts": {str(key): int(count) for key, count in labels.items()},
         "missing": frame.isna().sum().to_dict(),
         "non_numeric_features": list(features.columns.difference(numeric.columns)),
