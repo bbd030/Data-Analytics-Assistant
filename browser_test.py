@@ -6,9 +6,16 @@ import socket
 import subprocess
 import threading
 import time
+from unittest.mock import patch
 
 import uvicorn
 from app import app
+from sandbox import isolated
+
+
+def timed_analysis(code, frame, values):
+    # Exercise real Docker timeout cleanup without waiting 20 s in Chrome.
+    return isolated(code, frame, values, timeout=.5 if "# timeout" in code else 20)
 
 
 class Planner(BaseHTTPRequestHandler):
@@ -42,9 +49,11 @@ class Planner(BaseHTTPRequestHandler):
                     reply = "result=df.groupby('C0')['C1'].sum()\nprint(result)"
                 elif "散点图" in summary:
                     reply = "import os"
+                elif "标准差" in summary:
+                    reply = "result=df['C0'].std() # timeout"
                 else:
                     reply = "print('start')\nresult=df['C99'].mean()"
-            elif any(term in summary for term in ["直方图", "分组", "散点图", "中位数"]):
+            elif any(term in summary for term in ["直方图", "分组", "散点图", "中位数", "标准差"]):
                 reply = '{"tools":["python"]}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -64,7 +73,8 @@ if __name__ == "__main__":
                 break
             time.sleep(.05)
         try:
-            subprocess.run(["node","browser_test.cjs",str(sock.getsockname()[1]),str(mock.server_port)], check=True)
+            with patch("general.isolated", timed_analysis):
+                subprocess.run(["node","browser_test.cjs",str(sock.getsockname()[1]),str(mock.server_port)], check=True)
         finally:
             server.should_exit = True
             mock.shutdown()
