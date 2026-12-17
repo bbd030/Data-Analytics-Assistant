@@ -1,6 +1,6 @@
 # Data Analytics Assistant · 机器学习 Agent
 
-第六阶段提供 SSE 实时进度和安全 Markdown 结论。沿用原生 HTML、CSS 和 JavaScript 分类工作台，接入第四阶段的工具规划与[本地分类引擎](ml_engine/README.md)。模型只规划任务，本机计算、绘图并根据结果生成中文结论。
+第七阶段在中文工作台接入两条分析路径。Agent 选择[固定分类工具](ml_engine/README.md)或生成受限 Python。分类沿用本地结论，通用统计与绘图由本机隔离计算，模型撰写中文 Markdown，具体数值由本机填入。
 
 ## 启动与联调
 
@@ -9,14 +9,14 @@
 ~~~powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ml.txt
-.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8776 --no-access-log
+.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8777 --no-access-log
 ~~~
 
 第二个终端可先生成 60 行合成分类数据。把路径和目标列换成自己的文件即可分析其他表格，Excel 可附加 `--sheet`。如与其他服务冲突，两个命令的 `--port` 需同步调整。
 
 ~~~powershell
 .\.venv\Scripts\python.exe -c "from pathlib import Path; from ml_tests.test_split import example; Path('data').mkdir(exist_ok=True); example().to_csv('data/synthetic.csv',index=False,mode='x')"
-.\.venv\Scripts\python.exe agent_cli.py data/synthetic.csv --target label --port 8776
+.\.venv\Scripts\python.exe agent_cli.py data/synthetic.csv --target label --port 8777
 ~~~
 
 命令行会单独询问受信任的服务地址、模型和密钥。可以先请求分层划分，再要求筛选特征、训练 XGBoost，最后查询准确率、混淆矩阵、ROC 或指定样本的 SHAP 贡献。留空退出。每轮的汇总、事件和图表保存在本机 `data/turn-*`，不保存模型配置。图表尤其是瀑布图可能含原始数值，请按数据权限保管。若只想离线测试，请运行下列命令。自动化测试使用模拟模型与合成数据，不能证明真实模型的选工具能力。
@@ -27,7 +27,44 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s ml_tests -v
 ~~~
 
-## 第六阶段接口约定
+## 第七阶段 · 通用分析
+
+本机打开 [8777 工作台](http://127.0.0.1:8777/)，在“模型配置”输入可信服务信息。选“工作簿示例”，无需选择分类目标。命令行也可省略 `--target`。示例问题如下。
+
+| 工作表 | 问题 | 本地核对方式 |
+|---|---|---|
+| 每日汇总 | 计算接诊量的均值并画直方图 | 三条接诊量为 28、34、31，均值 31 |
+| 门诊记录 | 按科室分组求和候诊时间（分钟） | 内科 25，外科 46，儿科 9 |
+| 门诊记录 | 筛选科室等于“内科”的候诊时间（分钟）并计算平均值 | 三条记录共 25 分钟，均值约 8.33 |
+
+请写出完整列名，文本筛选值加引号。任务词表只覆盖常用问法，未知字段、复杂条件或语义歧义可能导致拒绝或理解偏差。查看执行记录中的字段映射、代码及结果表，核对模型选择的列、运算和筛选条件。通用分析独立于分类缓存，不能直接引用上一轮临时变量。
+
+### 首次准备本机容器
+
+仅分类和预览无需容器。通用分析使用 Windows Docker Desktop 的本机 Linux 引擎，以下命令适用于 x86-64。复用已安装的 Ubuntu 22.04 ROS 基础镜像及其 Python 3.10，仅将专用目录内的 Linux wheel 打包。镜像缺失时先拉取可信基础镜像。依赖下载与镜像准备仅需一次，运行时不会拉取镜像。
+
+~~~powershell
+docker desktop start
+docker pull ros:humble-ros-core
+python -m pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 310 --implementation cp --abi cp310 --dest data/linux pandas==2.2.3 numpy==1.26.4 matplotlib==3.9.4
+docker build --network none -f sandbox.Dockerfile -t analytics-python:7 data/linux
+~~~
+
+每次尝试单独启动非 root 容器，只传相关列的 JSON、值参数和代码。无宿主目录挂载，不传服务密钥或宿主环境。禁网、只读根目录、丢弃全部 capabilities、禁止提权，临时目录 32 MiB，1 CPU、512 MiB 内存、8 个进程或线程，CPU 软限 8 秒，工作脚本 10 秒闹钟，外层 20 秒超时后尝试强制清理。容器内再做语法和方法白名单检查，仅允许 df、pd、np、plt、值代号和少量内置函数。导入、反射、任意文件读写、启动子进程等均不开放。容器依赖本机可信引擎和镜像，适合本机实验，不提供公网多租户隔离。引擎不可用或缺镜像时拒绝执行，禁止在宿主上直接运行 isolated_worker.py。
+
+每次代码最多 4000 字符，标准输出最多 4096 字符，结果预览最多 50 行、15 列，表格 JSON 另有长度限制。仅导出当前一张图的 PNG、PDF（每种最多 1 MB），每个会话至多保留最近 8 对通用图。图中使用列代号，容器字体可能无法显示中文。原始行、组名和输出可能出现在本机页面及 CLI 导出中。
+
+### 模型数据范围与纠错
+
+通用分析抽取任务关键词，将涉及的字段和值替换为 C0、V0 等代号并标注类型。模型不接收原问题、真实列名映射、原始行、筛选值、汇总数字、图像或原始异常正文。生成失败与计算失败分开处理。计算异常反馈模型自己生成的代号代码、标准输出有无和异常类型，最多追加 3 次尝试。安全拒绝、超时或隔离故障直接停止。成功后只发任务摘要、空表或单行或多行等结构、是否有图和占位符，模型无法据此独立判断趋势。前端解析 Markdown 后用文本节点回填行列数和首行末格，结论模型不可用时提示核对本地结果表。
+
+SSE 继续发送完整快照。generating 记录列映射，computing 携带本次代码，attempt 记录实际输出与错误类型，retry 标记纠错，concluding 携带结果表。终态 results.python 提供表格、代码、标准输出、占位符和图表标识。图表沿用 /api/artifact。断线使用原任务编号恢复，不重发问题。
+
+### 第七阶段本机验收
+
+准备好镜像后运行 `python -m unittest -v test_sandbox test_general test_app test_agent test_agent_cli`，再运行上文两个 discover 命令。Node 可加载 Playwright 且已安装 Chrome 时运行 `python browser_test.py`。全程使用合成数据及模拟模型。测试覆盖真实容器计算、错误列名纠正、连续四次失败、安全拒绝、隔离不可用、超时、断流恢复、切表清理和原分类流程。浏览器超时用例将外层限时缩短为 0.5 秒。截图仅保存在本地 data 目录。真实模型选路、代码质量与实际结论仍需独立验证。
+
+## 接口约定
 
 所有接口仅供受信任的本机用户使用。会话和任务标识通过请求体传递，前端应将所有字段名、类别、结论和错误作为纯文本渲染。
 
@@ -51,7 +88,7 @@ python -m venv .venv
 }
 ~~~
 
-- **选择和校验**。模型只收到按顺序抽取的任务词、部分数值选项、是否已指定目标、已完成工具名和当前划分参数。不会把原始问题、文件名、列名列表、单元格、图表或会话标识作为上下文外发。词表可能遗漏新说法，遇到歧义应使用明确的任务名称和结构化参数。模型只能返回 tools 和可选的 seed、test_size、folds。拒绝多余字段、重复或未知工具及越界参数，不执行生成代码。
+- **选择和校验**。模型只收到按顺序抽取的任务词、部分数值选项、是否已指定目标、已完成工具名和当前划分参数。不会把原始问题、文件名、列名列表、单元格、图表或会话标识作为上下文外发。词表可能遗漏新说法，遇到歧义应使用明确的任务名称和结构化参数。模型只能返回 tools 和可选的 seed、test_size、folds。拒绝多余字段、重复或未知工具及越界参数，分类工具不执行模型代码。通用分析单独返回 {"tools":["python"]}，随后才生成代码。
 - **工具依赖**。inspect → split → rfecv → train。report 和 roc、shap 依赖 train，confusion 依赖 report。单特征直接保留。模型若选择末端工具，系统会计算尚缺的前置步骤，可能启动完整训练。events 中 planning、plan、started、completed、reused、failed 分别记录规划、已校验参数、开始、完成、缓存复用和失败。进度按实际阶段与耗时报告，不估算拟合百分比。
 - **参数继承**。首次分类请用 target 指定目标列，或在问句中写“目标列为「label」”。后续可省略。显式参数优先，未指定的条件沿用上轮。seed 为 0 到 4294967295 的整数，test_size 为 0.1 到 0.5，folds 为 2 到 10。默认按第三阶段的 48 组网格、5 折负对数损失调参，每次搜索串行执行。可在 parameters.grid 中为 n_estimators、max_depth、learning_rate 三项分别提供课程网格的非空子集。其他网格不受支持。
 - **复用与清理**。改变目标、划分、折数或网格会清空原计算结果及图表。样本位置 sample_position 从 1 开始，默认第 2 条，仅改变位置时保留模型并更新 SHAP。classes[i] 对应编码 i，混淆矩阵行是真实类别、列是预测类别。重复记录可能跨集合，split.overlap_rows 统计测试集中与训练集完全相同的记录条数，不能据此证明独立个体上的泛化能力。
@@ -59,7 +96,7 @@ python -m venv .venv
 
 ## 在本机使用
 
-服务运行时打开 [分类工作台](http://127.0.0.1:8776/)。如果重启电脑后打不开，双击“启动医表助手.cmd”，保持窗口开启，再访问该地址。已运行时不需要重复启动。手动启动的服务可在对应窗口按 Ctrl+C 停止。
+服务运行时打开 [数据分析工作台](http://127.0.0.1:8777/)。如果重启电脑后打不开，双击“启动医表助手.cmd”，保持窗口开启，再访问该地址。已运行时不需要重复启动。手动启动的服务可在对应窗口按 Ctrl+C 停止。
 
 页面默认生成 60 条合成三分类记录，预选目标列 `label`。此示例用于检查流程，成绩没有实际预测意义。点“工作簿示例”可载入合成工作簿。切换“门诊记录”和“每日汇总”可核对数据范围。点击“上传表格”可选择同目录的“合成评分示例.csv”。点击“字段详情”查看列名、推断类型和缺失数。数值统计按整张当前表计算，页面最多显示四位小数。
 
@@ -80,7 +117,7 @@ python -m venv .venv
 
 断线后仍向 /api/ask POST，仅提交 session_id 和 job_id 即可接收当前快照和后续更新。网页在 30 秒无数据或断流时最多自动重连三次，无需重发密钥、问题或训练参数。恢复只读取现有任务，过期返回 404。初次提交是否成功不明确时也不会自动新建训练。服务仅保留当前轮，不能用旧的完整请求作恢复。切表或上传成功后中止旧流，清除旧图和历史。
 
-时间线按 understanding、planning、computing、concluding 记录理解需求、选择工具、执行计算、生成结论。展开开始或复用项查看参数与依赖，duration_ms 记录实际计算耗时，复用显示 0 表示未重新计算。页面使用随仓库提供的 Marked 17.0.5 解析本地 Markdown 模板，只构建指定 DOM 元素，动态字段作为文本插入，不请求 CDN。动态代码、受限执行和最多三次自动纠错留给第七阶段。
+时间线按 understanding、planning、computing、concluding 记录理解需求、选择工具、执行计算、生成结论。展开开始或复用项查看参数与依赖，duration_ms 记录实际计算耗时，复用显示 0 表示未重新计算。页面使用随仓库提供的 Marked 17.0.5 解析本地 Markdown 模板，只构建指定 DOM 元素，动态字段作为文本插入，不请求 CDN。第七阶段的扩展事件见上文。
 
 本机用合成数据和模拟模型运行上述三组测试，共 31、5、9 项。运行 `python browser_test.py` 需 Node 能加载 Playwright 且本机装有 Chrome。脚本核对终态前进度、主动断线和按编号恢复、无进度轮询、复用与参数变化、错误重提、切表、Markdown 注入防护、375 像素布局及 7 张图的预览与 14 次下载。在本机 data 目录保存联调截图，不上传 Git。真实模型尚未验收，需在本机“模型配置”中填写可信地址、模型和密钥，连接成功后另行检查实际选出的工具与参数。
 
