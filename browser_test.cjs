@@ -42,6 +42,7 @@ const assert=require("node:assert/strict");
     await click("#send");
     await at("article .planning").waitFor();
     assert(await at("#send").isDisabled());
+    await page.screenshot({path:"data/stream.png"});
     await page.evaluate(()=>window.disconnect());
     await at("#send:enabled").waitFor();
     assert.equal(requests.length,2);
@@ -53,7 +54,20 @@ const assert=require("node:assert/strict");
     await send("继续分层划分");
     assert.match(await at("#history").innerText(),/训练集 48 条/);
     assert.match(await at("#history").innerText(),/复用 1 步/);
+    assert.equal(await at(".answer h3").count(),2);
+    assert.equal(await at(".answer table").count(),1);
+    assert.equal(await at(".answer strong").first().textContent(),"60");
+    assert(await page.evaluate(()=>{
+      const attack='<img src="https://invalid.example/x" onerror="alert(1)"> **改写** [链接](javascript:alert(1)) | {{0}}';
+      const node=conclusion({answer:attack,results:{split:{test_rows:attack,overlap_rows:1}}});
+      return node.querySelector("li").textContent===attack &&
+        node.querySelector("td:last-child").textContent===attack &&
+        node.querySelector("blockquote") && !node.querySelector("a,img,script,strong");
+    }));
     await page.screenshot({path:"data/after.png"});
+    await at("article:last-child > details").first().locator("summary").first().click();
+    await at("article:last-child ol").evaluate(node=>node.parentElement.scrollIntoView({block:"start"}));
+    await page.screenshot({path:"data/timeline.png"});
     await click("#params");
     await at("#folds").fill("2");
     for(const name of ["max_depth","learning_rate","n_estimators"]) {
@@ -62,6 +76,7 @@ const assert=require("node:assert/strict");
     await click("#apply");
     await send("完整流程");
     const full=at("article").nth(2);
+    assert.equal(await full.locator(".answer strong").first().textContent(),"100.00%");
     assert.equal(await full.locator("details[data-tool]").count(),8);
     assert.match(await full.locator("[data-tool=report]").textContent(),/100.00%/);
     for(const key of ["rfecv","confusion","roc","shap"]) {

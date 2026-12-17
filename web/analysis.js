@@ -204,6 +204,7 @@ async function analyze(question,config) {
     for await(const job of follow(body,status,activeStream.signal)) {
       if(sid!==sessionId) return;
       showEvents(list,job);
+      historyBox.scrollTop=turn.offsetTop;
       const plan=job.events.find(e=>e.type==="plan");
       if(plan && !turn.dataset.planned) {
         acceptPlan(plan,turn); turn.dataset.planned="yes"; lockControls();
@@ -213,6 +214,7 @@ async function analyze(question,config) {
         status.textContent="已完成 · "+seconds(job.elapsed_ms)+" · 复用 "+job.events.filter(e=>e.type==="reused").length+" 步";
         log.open=false;
         resultsView(turn,job);
+        historyBox.scrollTop=turn.offsetTop;
         return;
       }
       const last=job.events.at(-1);

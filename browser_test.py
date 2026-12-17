@@ -1,6 +1,7 @@
 """Run the optional Chrome smoke test with an isolated local planner."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import socket
 import subprocess
 import threading
@@ -38,6 +39,7 @@ class Planner(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    Path("data").mkdir(exist_ok=True)
     with ThreadingHTTPServer(("127.0.0.1", 0), Planner) as mock, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, log_level="error"))

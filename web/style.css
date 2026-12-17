@@ -34,8 +34,8 @@ h3{margin:0 0 10px;font-size:17px}
 textarea{width:100%;font:inherit;resize:vertical;min-height:52px;max-height:130px;border:0;outline:none;color:inherit}
 #send{padding:8px 15px;white-space:nowrap}
 article{padding:18px 20px;border-bottom:1px solid var(--line)}
-article strong,.answer{white-space:pre-wrap}
-article strong{display:block;color:#105e56;background:#e2f3ef;padding:10px 14px;border-radius:10px;margin-bottom:12px}
+article>strong{white-space:pre-wrap}
+article>strong{display:block;color:#105e56;background:#e2f3ef;padding:10px 14px;border-radius:10px;margin-bottom:12px}
 .answer{margin-top:12px;line-height:1.85}
 summary{cursor:pointer;color:#176962;font-weight:600;padding:7px 0}
 details,ol{font-size:14px}
@@ -72,3 +72,10 @@ article ol li{padding:3px 0;font-variant-numeric:tabular-nums}
 article ol summary{font-weight:500;padding:0}
 article ol details div{margin-left:12px;font-size:13px}
 .understanding,.planning,.computing,.concluding{font-weight:650;color:#194944;margin-top:6px}
+
+.answer{background:white;border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:14px}
+.answer h3{font-size:16px;color:#105e56;margin:0 0 6px}
+.answer ul{margin:0 0 8px;padding-left:20px}
+.answer li::marker,.answer strong{color:var(--teal)}
+.answer blockquote{margin:10px 0 0;border-left:3px solid #d39e43;padding-left:10px;color:#824b09}
+.answer td,.answer th{padding:6px 10px}

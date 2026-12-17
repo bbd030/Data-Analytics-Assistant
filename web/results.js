@@ -109,7 +109,7 @@ function chart(parent,tool,name,files,classes) {
   });
 }
 function resultsView(turn,job) {
-  turn.append(el("div",job.answer,"answer"));
+  turn.append(conclusion(job));
   const classes=job.results.split?.classes;
   for(const [tool,r] of Object.entries(job.results)) {
     const reused=job.events.some(e=>e.type==="reused" && e.tool===tool);

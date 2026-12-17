@@ -1,6 +1,6 @@
 # Data Analytics Assistant · 机器学习 Agent
 
-第五阶段提供原生 HTML、CSS 和 JavaScript 分类工作台，接入第四阶段的工具规划与[本地分类引擎](ml_engine/README.md)。模型只规划任务，本机计算、绘图并根据结果生成中文结论。
+第六阶段提供 SSE 实时进度和安全 Markdown 结论。沿用原生 HTML、CSS 和 JavaScript 分类工作台，接入第四阶段的工具规划与[本地分类引擎](ml_engine/README.md)。模型只规划任务，本机计算、绘图并根据结果生成中文结论。
 
 ## 启动与联调
 
@@ -9,14 +9,14 @@
 ~~~powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ml.txt
-.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8775 --no-access-log
+.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8776 --no-access-log
 ~~~
 
 第二个终端可先生成 60 行合成分类数据。把路径和目标列换成自己的文件即可分析其他表格，Excel 可附加 `--sheet`。如与其他服务冲突，两个命令的 `--port` 需同步调整。
 
 ~~~powershell
 .\.venv\Scripts\python.exe -c "from pathlib import Path; from ml_tests.test_split import example; Path('data').mkdir(exist_ok=True); example().to_csv('data/synthetic.csv',index=False,mode='x')"
-.\.venv\Scripts\python.exe agent_cli.py data/synthetic.csv --target label --port 8775
+.\.venv\Scripts\python.exe agent_cli.py data/synthetic.csv --target label --port 8776
 ~~~
 
 命令行会单独询问受信任的服务地址、模型和密钥。可以先请求分层划分，再要求筛选特征、训练 XGBoost，最后查询准确率、混淆矩阵、ROC 或指定样本的 SHAP 贡献。留空退出。每轮的汇总、事件和图表保存在本机 `data/turn-*`，不保存模型配置。图表尤其是瀑布图可能含原始数值，请按数据权限保管。若只想离线测试，请运行下列命令。自动化测试使用模拟模型与合成数据，不能证明真实模型的选工具能力。
@@ -27,14 +27,14 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s ml_tests -v
 ~~~
 
-## 第五阶段接口约定
+## 第六阶段接口约定
 
 所有接口仅供受信任的本机用户使用。会话和任务标识通过请求体传递，前端应将所有字段名、类别、结论和错误作为纯文本渲染。
 
 | POST 路径 | 传入 | 返回与使用方式 |
 |---|---|---|
 | /api/upload、/api/sheet | 表单 file，切表加 sheet，替换时加当前 session_id | 预览、画像和新的 session_id。成功后清空前端旧结果并丢弃旧会话的迟到响应。不传旧标识会创建独立会话。 |
-| /api/ask | JSON，见下例 | 默认等待完成。长任务用 background=true，返回 HTTP 202 和 job_id。 |
+| /api/ask | JSON，见下例 | 默认等待完成。网页传 stream_id 使用 SSE，后台任务用 background=true，返回 HTTP 202 和 job_id。 |
 | /api/progress | JSON，含 session_id、job_id | 建议每秒查询一次。status 依次为 queued、running、done 或 error。含 elapsed_ms 和截至当前的完整 events，终态含 code，成功时有 results 和 answer，失败时有 message。仅保留最新一轮任务。 |
 | /api/artifact | JSON，含 session_id、artifact_id | 返回 PNG 或 PDF 二进制。标识在 results 对应步骤的 artifacts 数组中，name 为文件名。等待本轮结束再下载。 |
 
@@ -59,7 +59,7 @@ python -m venv .venv
 
 ## 在本机使用
 
-服务运行时打开 [分类工作台](http://127.0.0.1:8775/)。如果重启电脑后打不开，双击“启动医表助手.cmd”，保持窗口开启，再访问该地址。已运行时不需要重复启动。手动启动的服务可在对应窗口按 Ctrl+C 停止。
+服务运行时打开 [分类工作台](http://127.0.0.1:8776/)。如果重启电脑后打不开，双击“启动医表助手.cmd”，保持窗口开启，再访问该地址。已运行时不需要重复启动。手动启动的服务可在对应窗口按 Ctrl+C 停止。
 
 页面默认生成 60 条合成三分类记录，预选目标列 `label`。此示例用于检查流程，成绩没有实际预测意义。点“工作簿示例”可载入合成工作簿。切换“门诊记录”和“每日汇总”可核对数据范围。点击“上传表格”可选择同目录的“合成评分示例.csv”。点击“字段详情”查看列名、推断类型和缺失数。数值统计按整张当前表计算，页面最多显示四位小数。
 
@@ -71,14 +71,24 @@ python -m venv .venv
 2. 上传表格，核对前五行、字段与缺失情况，选择离散目标列。只做概况检查可不选。选择后可换成其他列，切表或重新上传可清空目标。分类前先移除标识符、泄漏字段和非数值特征，处理缺失和无穷值。推荐按钮根据当前表初筛，分层及折数限制由本地引擎最终校验。
 3. 按顺序点击数据检查、分层划分、特征筛选、模型训练、分类报告、混淆矩阵、ROC 曲线、SHAP 解释，可修改填入的问题再发送。也可以直接输入自然语言或选择“完整流程”。按 Enter 发送，Shift + Enter 换行。模型实际选择的工具以“生效参数与工具计划”为准。
 4. 目标列和训练条件以页面控件为准，修改种子、比例、折数、三项网格请用“实验参数”。默认 48 组、5 折，可能耗时较长。SHAP 默认解释原表第 2 条，可在参数中改位置，问句中的“第 3 条”优先。改变训练条件会使历史图表失效，原问答中的表格仅供回看。
-5. 展开执行记录查看实际步骤、耗时和复用情况。服务每轮只保留最新任务，页面约每秒查询一次，网络中断会重查进度。失败可编辑问题再试，会话失效可重新加载。切表会丢弃旧任务的后续结果，已在运行的计算可能仍需时间结束。
+5. 展开执行记录查看实际步骤、耗时和复用情况。服务每轮只保留最新任务，页面通过 SSE 接收进度，网络中断会按任务编号恢复。失败可编辑问题再试，会话失效可重新加载。切表会丢弃旧任务的后续结果，已在运行的计算可能仍需时间结束。
 6. 展开结果分区可看表格和图，点击 PNG 或 PDF 下载。三分类且多特征的完整流程通常生成 7 张图，包括 3 张不同类别的瀑布图。图中编码对应“分层划分”中的原标签。SHAP 解释模型原始分数，不能推断因果或用于诊疗。截图前检查样本值和字段名。
+
+### 第六阶段流式交互与验收
+
+网页用 fetch 发起 POST，携带 Accept 为 text/event-stream。将上面示例中的 background 替换为 `"stream_id": "6ad7a8a2-b86f-49d4-b58c-979d6c82e539"`，每个新问题生成独立 UUID。流式模式由 stream_id 触发，该值也是 job_id。每帧的 data 是完整任务快照，progress 表示进度，result 表示成功或失败终态。快速步骤可能同帧到达，长计算期间每 10 秒发送心跳。工具计划由模型选择，结论由本地计算结果生成，流中没有模型逐字输出。
+
+断线后仍向 /api/ask POST，仅提交 session_id 和 job_id 即可接收当前快照和后续更新。网页在 30 秒无数据或断流时最多自动重连三次，无需重发密钥、问题或训练参数。恢复只读取现有任务，过期返回 404。初次提交是否成功不明确时也不会自动新建训练。服务仅保留当前轮，不能用旧的完整请求作恢复。切表或上传成功后中止旧流，清除旧图和历史。
+
+时间线按 understanding、planning、computing、concluding 记录理解需求、选择工具、执行计算、生成结论。展开开始或复用项查看参数与依赖，duration_ms 记录实际计算耗时，复用显示 0 表示未重新计算。页面使用随仓库提供的 Marked 17.0.5 解析本地 Markdown 模板，只构建指定 DOM 元素，动态字段作为文本插入，不请求 CDN。动态代码、受限执行和最多三次自动纠错留给第七阶段。
+
+本机用合成数据和模拟模型运行上述三组测试，共 31、5、9 项。运行 `python browser_test.py` 需 Node 能加载 Playwright 且本机装有 Chrome。脚本核对终态前进度、主动断线和按编号恢复、无进度轮询、复用与参数变化、错误重提、切表、Markdown 注入防护、375 像素布局及 7 张图的预览与 14 次下载。在本机 data 目录保存联调截图，不上传 Git。真实模型尚未验收，需在本机“模型配置”中填写可信地址、模型和密钥，连接成功后另行检查实际选出的工具与参数。
 
 ### 第五阶段联调记录
 
 本机独立环境运行上述三组 unittest，分别通过 30、5、9 项。另在 Node 能加载 Playwright 且已安装 Chrome 的环境执行 `.\.venv\Scripts\python.exe browser_test.py`，脚本会启动临时本机服务和隔离浏览器，无需真实密钥。Chrome 通过合成 CSV、工作簿切表、模型连接、多轮复用、失败恢复、长任务中切表和 375 像素宽度检查。全流程使用 2 折、单组网格，实际执行分类引擎，核验 7 张预览及 14 次 PNG/PDF 下载的文件头，变更样本和种子后检查图表失效。
 
-测试中的模拟服务只按关键词返回预设工具计划。真实模型选工具、正式数据网页复现、旧版 XLS 有效样本仍需单独验证。当前版本没有任意分组统计和直方图工具，也没有实现实验二要求的动态生成与执行代码、模型二次撰写 Markdown、自动纠错和 SSE。进度对应实际工具事件。
+测试中的模拟服务只按关键词返回预设工具计划。真实模型选工具、正式数据网页复现、旧版 XLS 有效样本仍需单独验证。第五阶段没有任意分组统计和直方图工具，也没有实现实验二要求的动态生成与执行代码、模型二次撰写 Markdown、自动纠错和 SSE。进度对应实际工具事件。
 
 ## 验证真实模型
 
