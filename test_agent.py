@@ -39,6 +39,28 @@ class AgentTests(unittest.TestCase):
         return self.client.post("/api/ask", json=dict(
             {"session_id": self.key, "question": "查看数据并分层划分", "config": self.config}, **kwargs))
 
+    def test_stream_and_resume(self):
+        key = "synthetic-request-1"
+        response = self.ask("split", target="label", stream_id=key)
+        self.assertIn("text/event-stream", response.headers["content-type"])
+        self.assertNotIn("fixture-secret", response.text)
+        ticket = {"session_id": self.key, "job_id": key}
+        result = self.client.post("/api/progress", json=ticket).json()
+        self.assertEqual(result["status"], "done")
+        events = result["events"]
+        self.assertEqual([e["type"] for e in events if not e.get("tool")],
+                         ["understanding", "planning", "plan", "computing", "concluding"])
+        self.assertEqual(events[-3]["parameters"]["seed"], 42)
+        self.assertGreaterEqual(events[-2]["duration_ms"], 0)
+        for replay in (self.client.post("/api/ask", json=ticket), self.ask("split", stream_id=key)):
+            self.assertEqual(json.loads(replay.text.split("data: ")[-1]), result)
+        self.assertEqual(self.send.call_count, 1)
+        failed = self.ask("split", target="absent", stream_id="synthetic-request-2")
+        self.assertEqual(json.loads(failed.text.split("data: ")[-1])["code"], 422)
+        self.assertEqual(self.client.post("/api/ask", json=ticket).status_code, 404)
+        self.upload(previous=self.key)
+        self.assertEqual(self.client.post("/api/ask", json=ticket).status_code, 404)
+
     def test_inspect_and_split(self):
         result = self.ask("inspect", target="label", question="读取数据，记录张三 13800000000").json()
         self.assertIn("60 条记录", result["answer"])

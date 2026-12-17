@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from io import BytesIO
+import asyncio
 import json
 import re
 from secrets import token_urlsafe
@@ -10,7 +11,7 @@ from time import monotonic
 from typing import Literal, get_args
 
 from fastapi import HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -59,11 +60,13 @@ class Ask(BaseModel):
     config: Config
     target: str | None = Field(default=None, min_length=1, max_length=256)
     parameters: Training = Field(default_factory=Training)
+    stream_id: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{16,80}$")
     background: bool = Field(False, strict=True)
     sample_position: int | None = Field(None, strict=True, ge=1)
 
 
 class Ticket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     session_id: str
     job_id: str
 
@@ -80,6 +83,8 @@ class Job:
     events: list = field(default_factory=list)
     output: dict = field(default_factory=dict)
     start: float = field(default_factory=monotonic)
+
+    streaming: bool = False
 
     def emit(self, kind, **details):
         self.events.append({"type": kind, "elapsed_ms": round((monotonic()-self.start)*1000), **details})
@@ -278,8 +283,10 @@ def expand(tools):
 
 
 def run(request, state, job):
-    job.emit("planning")
+    if job.streaming:
+        job.emit("understanding")
     target = resolve_target(request, state)
+    job.emit("planning")
     tools, params = plan(request, state, target)
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
@@ -298,17 +305,30 @@ def run(request, state, job):
     job.emit("plan", tools=tools, parameters=params.model_dump(), target=target,
              sample_position=state.sample_position)
     steps = expand(tools)
+    if job.streaming:
+        job.emit("computing", steps=steps)
     for step in steps:
         with sessions.lock:
             sessions.get(request.session_id)
+        options = {"target": target}
+        if step == "split":
+            options.update(seed=params.seed, test_size=params.test_size)
+        if step in ("rfecv", "train"):
+            options["folds"] = params.folds
+        if step == "train":
+            options.update(grid=params.grid, features=state.results["rfecv"]["selected"])
+        if step == "shap":
+            options["sample_position"] = state.sample_position
+        options["inputs"] = DEPENDENCIES[step]
         if step in state.results:
-            job.emit("reused", tool=step)
+            job.emit("reused", tool=step, parameters=options, duration_ms=0)
             continue
-        job.emit("started", tool=step)
+        job.emit("started", tool=step, parameters=options)
+        started = monotonic()
         try:
             state.results[step] = execute(state, step, figures)
         except Exception:
-            job.emit("failed", tool=step)
+            job.emit("failed", tool=step, duration_ms=round((monotonic()-started)*1000))
             hint = {
                 "inspect": "请确认当前表至少有一行记录，且特征与目标列同时存在。",
                 "split": "特征须为有限数值且全表无缺失，请确认标签离散并且各类足够分层。",
@@ -317,7 +337,9 @@ def run(request, state, job):
                 "shap": "请检查样本位置、解释库与可用内存。",
             }.get(step, "请核对测试集类别及绘图库依赖。")
             raise HTTPException(422, f"{step} 失败。{hint}") from None
-        job.emit("completed", tool=step)
+        job.emit("completed", tool=step, duration_ms=round((monotonic()-started)*1000))
+    if job.streaming:
+        job.emit("concluding")
     return {"results": {k: state.results[k] for k in steps},
             "answer": "\n".join(describe(t, state.results[t]) for t in tools)}
 
@@ -358,16 +380,51 @@ def progress(ticket: Ticket):
         return state.job.snapshot()
 
 
-def ask(request: Ask):
+def event_stream(ticket):
+    async def frames():
+        cursor = -1
+        heartbeat = monotonic()
+        while True:
+            try:
+                snapshot = progress(ticket)
+            except HTTPException as exc:
+                snapshot = dict(status="error", message=exc.detail, code=exc.status_code,
+                                job_id=ticket.job_id, events=[])
+            events = snapshot["events"]
+            terminal = snapshot["status"] in ("done", "error")
+            if cursor != len(events) or terminal:
+                kind = "result" if terminal else "progress"
+                yield f"event: {kind}\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                cursor = len(events)
+                if terminal:
+                    return
+            if monotonic() - heartbeat >= 10:
+                yield ": keep-alive\n\n"
+                heartbeat = monotonic()
+            await asyncio.sleep(.08)
+
+    return StreamingResponse(frames(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no"})
+
+
+def ask(request: Ask | Ticket):
+    # Reconnects can only observe an existing job, never schedule work.
+    if isinstance(request, Ticket):
+        progress(request)
+        return event_stream(request)
     with sessions.lock:
         state = sessions.get(request.session_id)
+        if request.stream_id and state.job and request.stream_id == state.job.id:
+            return event_stream(Ticket(session_id=request.session_id, job_id=state.job.id))
         if state.busy:
             raise HTTPException(409, "本会话正在执行分析，请稍后再试。")
         if not capacity.acquire(blocking=False):
             raise HTTPException(503, "任务队列已满，请稍后重试。")
         state.busy = True
-        job = state.job = Job()
+        job = state.job = Job(id=request.stream_id or token_urlsafe(), streaming=bool(request.stream_id))
         future = workers.submit(process, request, state, job)
+        if request.stream_id:
+            return event_stream(Ticket(session_id=request.session_id, job_id=job.id))
         if request.background:
             return JSONResponse(job.snapshot(), status_code=202)
     result = future.result()
