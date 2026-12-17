@@ -32,6 +32,20 @@ class Planner(BaseHTTPRequestHandler):
             elif "预览" in summary:
                 time.sleep(2)
             reply = json.dumps({"tools": tools})
+            context = json.loads(messages[-1]["content"])
+            if "结果结构" in context:
+                reply = "### 统计结果\n- 首项 **{{first}}**\n\n<img src=x onerror=alert(1)>"
+            elif "字段" in context:
+                if "直方图" in summary:
+                    reply = "result=df['C0'].mean()\nprint(result)\nplt.hist(df['C0'])"
+                elif "分组" in summary and "纠错" in context:
+                    reply = "result=df.groupby('C0')['C1'].sum()\nprint(result)"
+                elif "散点图" in summary:
+                    reply = "import os"
+                else:
+                    reply = "print('start')\nresult=df['C99'].mean()"
+            elif any(term in summary for term in ["直方图", "分组", "散点图", "中位数"]):
+                reply = '{"tools":["python"]}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

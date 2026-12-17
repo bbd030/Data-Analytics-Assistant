@@ -39,6 +39,13 @@ function refresh() {
   const ready=target && profile.fields.length>1 && profile.fields.every(f=>
     !f.missing && (f.name===target || profile.stats.some(s=>s["字段"]===f.name)));
   $("suggestions").replaceChildren();
+  const value=profile.stats[0]?.["字段"];
+  const group=target || profile.fields.find(f=>f.name!==value)?.name;
+  if(value) {
+    $("suggestions").append(action("均值",()=>draft("计算 "+value+" 的平均值")),
+      action("分布图",()=>draft("画 "+value+" 的直方图并统计分布")));
+    if(group && group!==value) $("suggestions").append(action("分组求和",()=>draft("按 "+group+" 分组求和 "+value)));
+  }
   if (!ready) $("suggestions").append(el("small",target?"训练需无缺失、数值特征和离散标签。":"选择目标列后可查看分类任务。"));
   for (const [id,[name,q]] of Object.entries(tasks)) {
     if (ready || id==="inspect") $("suggestions").append(action(name,()=>draft(
@@ -49,11 +56,11 @@ function resetAnalysis(d, autoTarget) {
   activeStream?.abort();
   expireCharts();
   profile=d; busy=false; params=defaults; position=2; lastPlan=null;
-  $("target").replaceChildren(new Option("仅检查数据",""),...d.fields.map(f=>new Option(f.name,f.name)));
+  $("target").replaceChildren(new Option("无需分类目标",""),...d.fields.map(f=>new Option(f.name,f.name)));
   if (autoTarget) $("target").value="label";
   $("question").value="";
   const welcome=el("div","","welcome");
-  welcome.append(el("h3","从检查数据开始"),el("p","选择下方任务可编辑提问。模型负责选择工具，本机计算并绘图。后续提问会复用已完成的步骤。"),
+  welcome.append(el("h3","从表格提问开始"),el("p","写出完整列名，文本筛选值加引号。统计和绘图可直接提问，分类训练需选择目标列。通用分析只向模型发送任务词、代号、类型和结果结构，数值在本机填入。"),
     el("p","首次提问请先配置模型。请求评价或解释时会自动补齐训练步骤。"));
   historyBox.replaceChildren(welcome);
   refresh();
@@ -93,7 +100,7 @@ $("training").onsubmit=e=>{
   refresh(); $("options").close();
 };
 const seconds=ms=>ms<1000?ms+" 毫秒":(ms/1000).toFixed(1)+" 秒";
-const stages={understanding:"理解需求",planning:"选择工具",computing:"执行计算",concluding:"生成结论"};
+const stages={understanding:"理解需求",planning:"选择工具",generating:"生成代码",computing:"执行计算",retry:"自动纠错",attempt:"执行结果",concluding:"生成结论"};
 function showEvents(box,job) {
   const events=job.events;
   for(const e of events.slice(box.childElementCount)) {
@@ -102,7 +109,18 @@ function showEvents(box,job) {
     const line=el("li","",e.type);
     const duration=e.duration_ms==null?"":" · 耗时 "+seconds(e.duration_ms);
     const text=seconds(e.elapsed_ms)+"　"+title+duration;
-    if(e.tool && e.parameters) {
+    if(e.attempt) {
+      line.textContent=text+" · "+(e.type==="retry"?"第 "+(e.attempt-1)+" 次纠错":"第 "+e.attempt+" 次执行");
+      if(e.error) line.append(el("strong"," · "+e.error));
+      else if(e.type==="attempt") line.append(" · 成功");
+      if(e.source!=null || e.stdout!=null) {
+        const detail=fold(e.source!=null?"Python 代码":"标准输出");
+        detail.append(el("pre",e.source??(e.stdout||"无输出")));
+        line.append(detail);
+      }
+    } else if(e.aliases) {
+      line.textContent=text+" · "+Object.entries(e.aliases).map(([a,b])=>a+" = "+b).join("，");
+    } else if(e.tool && e.parameters) {
       const detail=fold(text);
       const names={target:"目标列",seed:"种子",test_size:"测试比例",folds:"折数",grid:"网格",features:"训练特征",inputs:"依赖",sample_position:"样本位置"};
       for(const [key,value] of Object.entries(e.parameters)) {
@@ -212,7 +230,7 @@ async function analyze(question,config) {
       if(job.status==="error") throw Object.assign(Error(job.message),{code:job.code});
       if(job.status==="done") {
         status.textContent="已完成 · "+seconds(job.elapsed_ms)+" · 复用 "+job.events.filter(e=>e.type==="reused").length+" 步";
-        log.open=false;
+        log.open=!!job.results.python;
         resultsView(turn,job);
         historyBox.scrollTop=turn.offsetTop;
         return;

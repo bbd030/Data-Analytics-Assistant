@@ -73,7 +73,7 @@ function expireCharts(only) {
   }
 }
 function chart(parent,tool,name,files,classes) {
-  const title={rfecv:"特征筛选",roc:"ROC 曲线",confusion:"混淆矩阵",contributions:"全表特征贡献"}[name]
+  const title={analysis:"自定义分析图",rfecv:"特征筛选",roc:"ROC 曲线",confusion:"混淆矩阵",contributions:"全表特征贡献"}[name]
     ||"瀑布图 · 类别 "+classes[Number(name.split("_")[1])];
   const sid=sessionId, figure=el("figure",""), msg=el("p",""), image=el("img","");
   figure.dataset.tool=tool;
@@ -109,6 +109,22 @@ function chart(parent,tool,name,files,classes) {
   });
 }
 function resultsView(turn,job) {
+  const r=job.results.python;
+  if(r) {
+    const summary=fold("分析结论"), grid=fold("结果表 · "+r.shape.join(" × "));
+    summary.append(conclusion(job));
+    resultTable(grid,r.table.columns,r.table.data);
+    if(r.shape[0]>50 || r.shape[1]>15) grid.append(el("small","仅展示前 50 行、15 列。"));
+    turn.append(summary,grid);
+    summary.open=grid.open=true;
+    if(r.artifacts.length) {
+      const plots=fold("图表与下载");
+      turn.append(plots);
+      chart(plots,"python","analysis",r.artifacts,[]);
+      plots.open=true;
+    }
+    return;
+  }
   turn.append(conclusion(job));
   const classes=job.results.split?.classes;
   for(const [tool,r] of Object.entries(job.results)) {

@@ -26,6 +26,8 @@ h3{margin:0 0 10px;font-size:17px}
 .compose{padding:14px 18px}
 #suggestions{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 #suggestions small{width:100%}
+article pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf5f5;color:#183d41;padding:12px;border-radius:8px;font:13px/1.6 Consolas,monospace;max-height:240px;overflow:auto}
+article .retry,article .attempt>strong{color:#995412}
 .assistant button:not(.primary){padding:6px 10px;font-size:13px;color:#106960}
 #suggestions button{background:#f3faf9;border-color:#cfe5e2}
 #suggestions button:hover{background:#dbf2ee}
