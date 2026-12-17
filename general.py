@@ -45,6 +45,13 @@ def scan(question, frame, vocabulary):
     for match in matches:
         if any(q in question[end:match.start()] for q in quotes):
             raise HTTPException(422, "请用成对引号标注文本筛选值。")
+        if match.lastindex is None and (match[0] in ("等于", "大于", "小于", "高于", "低于", "超过",
+                                                       "不少于", "不超过", "大于等于", "小于等于")
+                                        or match[0] in "=<>" and any(
+                                            question[:match.start()].rstrip().endswith(n) for n in names)):
+            operand = question[match.end():].lstrip("= ").strip()
+            if not operand.startswith(tuple(quotes)) and not re.match(r"-?\d+(?:\.\d+)?", operand):
+                raise HTTPException(422, "文本筛选值请使用成对引号，例如等于“甲”。")
         end = match.end()
     if any(q in question[end:] for q in quotes):
         raise HTTPException(422, "请用成对引号标注文本筛选值。")

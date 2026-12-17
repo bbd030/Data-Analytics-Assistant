@@ -119,3 +119,9 @@ class General(unittest.TestCase):
         self.assertIn("FilteredMeanMismatch", feedback)
         for secret in ("北店", "2062.5", "内部金额"):
             self.assertNotIn(secret, feedback)
+
+    def test_unquoted_filter_keyword_is_not_sent(self):
+        for operator in ("等于", "="):
+            response = self.ask(question="筛选秘密门店"+operator+"训练报告的内部金额均值")
+            self.assertEqual(response.status_code, 422)
+        self.mock.assert_not_called()
