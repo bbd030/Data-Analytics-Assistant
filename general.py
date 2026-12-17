@@ -12,26 +12,36 @@ from sandbox import isolated
 
 INTENT = re.compile(r"均值|平均|分组|求和|合计|总和|总计|中位数|最大值|最小值|标准差|计数|"
                     r"直方图|分布图|柱状图|散点图|箱线图|饼图|相关性|相关系数|排序|频数|"
-                    r"大于|小于|高于|低于|超过|等于|不少于|不超过|[<>=]|groupby|mean|sum|histogram", re.I)
-WORDS = INTENT.pattern + r"|按|每个|分别|各|筛选|过滤|保留|统计|数量|多少|行数|绘制|画|分布|折线图|条形图|降序|升序|并且|或者|去重|缺失|前|后|蓝色|红色"
+                    r"大于等于|小于等于|大于|小于|高于|低于|不超过|不少于|超过|等于|[<>=]|groupby|mean|sum|histogram", re.I)
+WORDS = INTENT.pattern + r"|按|每个|分别|各|筛选|过滤|保留|统计|数量|多少|行数|绘制|画|分布|折线图|条形图|降序|升序|并且|或者|去重|缺失|前|后|蓝色|红色|绿色|横向|竖向|网格|透明度|分箱|宽度|大小|虚线|频率|占比|改为|换成"
 GENERATE = """仅返回 Python 源码，不要代码围栏。按任务摘要及字段代号分析 df，V 开头的值代号是已绑定变量。
 必须赋值 result 为标量、Series 或 DataFrame，同时 print(result)。画图也返回相关统计，如 describe()。
 可用 pd np plt，无导入、循环、文件、网络、反射、函数定义。可用布尔索引、groupby、sum、mean、
 median、min、max、std、size、count、value_counts、reset_index、sort_values、head、describe、
 corr、plt.hist/scatter/plot/bar/boxplot/pie/title/xlabel/ylabel。图只画一张，不调用 show 或 savefig。
+字段是列名字符串，值参数是变量，禁止猜测常量。先过滤后聚合，保留分组键。
+单列柱状图可用 value_counts()，分组柱状图用 plt.bar(result.index, result.values)，横向用 plt.barh。
+支持 plt.figure、plt.grid、plt.tight_layout。颜色翻译为英语。不要用 astype、tolist、show 或属性访问列。
+纠错时保留筛选、统计和绘图要求。KeyError 检查列代号及索引，NameError 检查变量。
 如 result = df.groupby('C0')['C1'].sum()。筛选如 df[df['C1'] > V0]。纠错时根据已有代码和异常类型修改。"""
 CONCLUDE = """根据任务和实际结果结构，用简短中文 Markdown 写结论，包含小标题和列表。
 只引用给出的占位符，**{{first}}** 是首行最后一格，{{rows}} 是结果行数，{{cols}} 是结果列数。
 多行只描述首行示例，不能当作整体结果。不编造数值、趋势或原因。空结果只说明无记录。"""
 
 
-def projection(question, frame):
+def scan(question, frame, vocabulary):
     names = {str(c): c for c in frame if str(c) in question and str(c)}
+    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True))) or "(?!)"
+    pattern = rf"""({pattern})|[「‘“'"《]([^」’”'"》]*)[」’”'"》]|(-?\d+(?:\.\d+)?)|(?i:{vocabulary})"""
+    return names, re.finditer(pattern, question)
+
+
+def projection(question, frame):
+    names, matches = scan(question, frame, WORDS)
     if not names or len(names) > 30:
         raise HTTPException(422, "请在问题中写出当前表的完整字段名，最多 30 列。")
-    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
     tokens, fields, values = [], {}, {}
-    for match in re.finditer(f"({pattern})|[「‘“'\"]([^」’”'\"]+)[」’”'\"]|(-?\\d+(?:\\.\\d+)?)|(?:{WORDS})", question):
+    for match in matches:
         name, literal, number = match.groups()
         if name or literal in names and names[literal] not in fields:
             tokens.append(fields.setdefault(names[name or literal], f"C{len(fields)}"))

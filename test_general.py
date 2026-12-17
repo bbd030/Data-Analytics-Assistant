@@ -67,3 +67,14 @@ class General(unittest.TestCase):
         response = self.ask("```python\nresult=df['C0'].sum()\n```", "**{{first}}**",
                             question="“内部金额”求和")
         self.assertIn("11902", response.json()["answer"])
+    def test_task_keywords_inside_private_names_and_values(self):
+        from agent import task_summary
+        from general import projection
+        frame = pd.DataFrame({"训练": ["分类报告"], "金额": [123456]})
+        question = "筛选训练等于“分类报告”的金额均值"
+        summary = task_summary(question, frame)
+        _, values, context, _ = projection(question, frame)
+        self.assertEqual(values, {"V0": "分类报告"})
+        self.assertEqual(summary, "筛选 等于 均值")
+        self.assertEqual(context["任务摘要"], "筛选 C0 等于 V0 C1 均值")
+        self.assertNotIn("9876", task_summary("随机种子9876，按7:3划分", frame))

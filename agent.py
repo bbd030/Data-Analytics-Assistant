@@ -154,13 +154,13 @@ class Sessions:
 sessions = Sessions()
 SYSTEM = """你是数值表分类任务规划器。只返回一个 JSON 对象，如 {"tools":["inspect","split"]}。
 inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特征筛选及绘图。可按需组合，依赖自动补齐。
-可选 folds 为 2 至 10 的交叉验证折数，未要求修改时省略。
+仅输出 tools，所有训练参数均由本机处理。
 train 用已选特征训练 XGBoost 并网格调参。网格由本地配置，不要返回 grid。
 report 测试集分类报告、准确率和召回率，confusion 混淆矩阵热力图及误判分析。
 roc 绘制测试集 ROC 并计算每类和宏平均 AUC。
 shap 计算全表平均绝对贡献、绘制堆叠图和单样本各类别瀑布图，样本位置由本地指定。
 完整流程返回全部八项工具。后续提问只需返回本轮需要的工具。
-只有问题明确要求修改时才附加 seed（非负整数）或 test_size（0.1 到 0.5 的小数）。
+特征筛选、ROC 曲线、混淆矩阵与 SHAP 属于分类。按字段筛选记录、分组聚合、统计图属于 python。
 通用统计、均值、分组、求和、条件筛选、非分类绘图仅返回 {"tools":["python"]}，不需要目标。
 目标列由用户在本地指定。禁止生成代码、猜测字段、输出结论或给出诊疗建议。超出能力或不明确时返回 {"tools":[]}。"""
 
@@ -182,9 +182,25 @@ OPTIONS = re.compile(r"(?:seed|random_state|随机种子|test_size|测试集比�
                      r"\d{1,2}\s*折|(?:cv|folds)\s*=\s*\d{1,2}(?!\d)", re.I)
 
 
-def task_summary(text):
-    # Project in order, so a negation stays next to its task.
-    return " ".join(m.group() for m in re.finditer(f"{OPTIONS.pattern}|{TERMS.pattern}", text, re.I))
+def task_summary(text, frame):
+    _, matches = general.scan(text, frame, general.WORDS+"|"+TERMS.pattern)
+    return " ".join(m[0] for m in matches if m.lastindex is None)
+
+
+def local_options(question):
+    changes = {}
+    for match in OPTIONS.finditer(question):
+        term = match[0].lower()
+        numbers = re.findall(r"\d*\.\d+|\d+", term)
+        if len(numbers) == 2:
+            changes["test_size"] = int(numbers[1]) / sum(map(int, numbers))
+        elif term.startswith(("seed", "random_state", "随机种子")):
+            changes["seed"] = float(numbers[0])
+        elif term.startswith(("test_size", "测试集")):
+            changes["test_size"] = float(numbers[0]) / (100 if "%" in term else 1)
+        else:
+            changes["folds"] = int(numbers[0])
+    return changes
 
 
 def resolve_target(request, state):
@@ -200,12 +216,9 @@ def resolve_target(request, state):
 
 
 def plan(request, state, target):
-    context = {"任务摘要": task_summary(request.question), "已指定目标": bool(target),
-               "已完成": list(state.results) if target == state.target else [],
-               "当前参数": state.params.model_dump(exclude={"grid"})}
-    if general.INTENT.search(request.question) or re.search("筛选|过滤|绘制|画", request.question):
-        context = {"任务摘要": " ".join(m[0] for m in re.finditer(
-            general.WORDS+"|"+TERMS.pattern, request.question, re.I))}
+    context = {"任务摘要": task_summary(request.question, state.frame),
+               "已指定目标": bool(target),
+               "已完成": list(state.results) if target == state.target else []}
     if not context["任务摘要"]:
         raise HTTPException(422, "请描述具体分类任务，例如检查数据或分层划分。")
     try:
@@ -214,24 +227,22 @@ def plan(request, state, target):
     except ValueError as exc:
         raise HTTPException(502, str(exc)) from None
     try:
-        proposal = Plan.model_validate_json(reply)
+        proposal = Plan.model_validate_json(re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", reply.strip(), flags=re.I))
         if "python" in proposal.tools and (proposal.tools != ["python"] or proposal.model_fields_set != {"tools"}):
             raise ValueError()
         if len(set(proposal.tools)) != len(proposal.tools):
             raise ValueError()
     except ValueError:
         raise HTTPException(422, "未获得有效的分类工具计划，请明确分析任务和参数。") from None
-    changes = proposal.model_dump(exclude_unset=True, exclude={"tools"})
-    explicit = request.parameters.model_dump(exclude_unset=True)
-    # Never reset a trained model on an unrelated follow-up.
-    hints = {"seed": "seed|random_state|随机种子", "folds": "折|cv\\s*=|folds",
-             "test_size": "test_size|测试集|比例|[:：∶]"}
-    for name, value in changes.items():
-        if (name not in explicit and value != getattr(state.params, name)
-                and not re.search(hints[name], context["任务摘要"], re.I)):
+    changes = {} if proposal.tools == ["python"] else local_options(request.question)
+    for name, value in proposal.model_dump(exclude_unset=True, exclude={"tools"}).items():
+        if value != changes.get(name, getattr(state.params, name)):
             raise HTTPException(422, "模型建议修改未指定的训练条件，请明确参数后重试。")
-    changes.update(explicit)
-    return proposal.tools, Training(**{**state.params.model_dump(), **changes})
+    changes.update(request.parameters.model_dump(exclude_unset=True))
+    try:
+        return proposal.tools, Training.model_validate({**state.params.model_dump(), **changes}, strict=False)
+    except ValueError:
+        raise HTTPException(422, "请核对随机种子、测试集比例和折数。") from None
 
 
 plot_lock = Lock()
