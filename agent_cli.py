@@ -51,11 +51,11 @@ def turn(client, session_id, config, question, folder, target=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="本机分类问答，需要先启动本机 FastAPI 服务。")
+    parser = argparse.ArgumentParser(description="本机表格分析，需要先启动本机 FastAPI 服务。")
     parser.add_argument("file", type=Path)
-    parser.add_argument("--target", required=True)
+    parser.add_argument("--target")
     parser.add_argument("--sheet")
-    parser.add_argument("--port", default=8765, type=int)
+    parser.add_argument("--port", default=8777, type=int)
     args = parser.parse_args()
     folder = Path("data")
     folder.mkdir(exist_ok=True)
@@ -65,12 +65,12 @@ def main():
                         data={"sheet": args.sheet} if args.sheet else {},
                         files={"file": (args.file.name, stream)}).json()
         print(data["sheet"], data["rows"], "条记录，", data["cols"], "列")
-        if args.target not in [f["name"] for f in data["fields"]]:
+        if args.target and args.target not in [f["name"] for f in data["fields"]]:
             raise ValueError("找不到目标列，请检查 --target。")
         config = dict(base_url=input("base_url > "), model=input("model > "),
                       api_key=getpass("api_key（不回显）> "))
         target = args.target
-        print("请输入分类问题，留空退出。结果和图表仅保存至本地 data 目录。")
+        print("请输入分析问题，留空退出。结果和图表仅保存至本地 data 目录。")
         while question := input("问题 > ").strip():
             try:
                 turn(client, data["session_id"], config, question, folder, target)

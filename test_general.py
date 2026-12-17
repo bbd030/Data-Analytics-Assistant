@@ -62,3 +62,8 @@ class General(unittest.TestCase):
                             question="筛选秘密门店等于“北店”的内部金额平均值")
         self.assertIn("2062.5", response.json()["answer"])
         self.assertNotIn("北店", str(self.mock.call_args_list))
+
+    def test_quoted_column_and_fenced_source(self):
+        response = self.ask("```python\nresult=df['C0'].sum()\n```", "**{{first}}**",
+                            question="“内部金额”求和")
+        self.assertIn("11902", response.json()["answer"])

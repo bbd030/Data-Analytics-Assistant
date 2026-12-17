@@ -33,8 +33,8 @@ def projection(question, frame):
     tokens, fields, values = [], {}, {}
     for match in re.finditer(f"({pattern})|[「‘“'\"]([^」’”'\"]+)[」’”'\"]|(-?\\d+(?:\\.\\d+)?)|(?:{WORDS})", question):
         name, literal, number = match.groups()
-        if name:
-            tokens.append(fields.setdefault(names[name], f"C{len(fields)}"))
+        if name or literal in names and names[literal] not in fields:
+            tokens.append(fields.setdefault(names[name or literal], f"C{len(fields)}"))
         elif literal is not None or number:
             alias = f"V{len(values)}"
             values[alias] = literal if literal is not None else float(number) if "." in number else int(number)
@@ -64,7 +64,7 @@ def analyze(request, state, job, complete, check):
     job.emit("generating", aliases=aliases)
     for attempt in range(1, 5):
         code = chat(GENERATE, context)
-        code = re.sub(r"^\x60\x60\x60(?:python|py)?\s*|\s*\x60\x60\x60$", "", code, flags=re.I)
+        code = re.sub(r"^```(?:python|py)?\s*|\s*```$", "", code, flags=re.I)
         check()
         job.emit("computing", attempt=attempt, source=code[:4000])
         start = monotonic()
