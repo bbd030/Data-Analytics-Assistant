@@ -1,15 +1,18 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>医表助手 · 数据预览</title><link rel="stylesheet" href="/web/style.css"><script defer src="/web/app.js"></script></head>
+<title>数据分析助手 · 分析工作台</title><link rel="stylesheet" href="/web/style.css"><script defer src="/web/app.js"></script><script defer src="/web/analysis.js"></script></head>
 <body>
-<header><div class="wrap bar"><div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#08796e"/><path d="M6 21h8l4-11 5 20 4-9h7" fill="none" stroke="white" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>医表助手</div>
+<script defer src="/web/vendor/marked.js"></script>
+<script defer src="/web/markdown.js"></script>
+<script defer src="/web/results.js"></script>
+<header><div class="wrap bar"><div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#08796e"/><path d="M6 21h8l4-11 5 20 4-9h7" fill="none" stroke="white" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>数据分析助手</div>
 <button id="config"><span id="dot"></span><span id="status">模型配置</span><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg></button></div></header>
 <main class="wrap">
-<section class="bar intro"><div><h1>数据预览</h1><p>检查工作表、字段类型和数值分布。文件仅在本机解析。</p></div>
-<div class="actions"><button id="demo">查看示例</button><button class="primary" id="choose"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>上传表格</button></div></section>
+<section class="bar intro"><div><h1>数据分析工作台</h1><p>在本机进行分组统计、筛选绘图和分类训练。</p></div>
+<div class="actions"><button id="demo">工作簿示例</button><button id="synthetic">分类示例</button><button class="primary" id="choose"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>上传 Excel / CSV</button></div></section>
 <input type="file" hidden accept=".csv,.xlsx,.xls" id="file">
 <div id="notice" role="status"></div>
-<section id="data" hidden>
+<div class="workspace"><section id="data" hidden>
 <div class="filebar bar"><div class="filename"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M3 15h18M10 9v12"/></svg><strong id="name"></strong><span id="badge">合成示例</span></div>
 <label>工作表 <select id="sheet"></select></label></div>
 <div id="metrics"></div>
@@ -17,6 +20,24 @@
 <section class="card"><div class="tabs"><button id="desc" aria-pressed="true">数值统计</button><button id="types" aria-pressed="false">字段详情</button></div>
 <div id="stats" class="scroll"></div><div id="fields" class="scroll" hidden></div></section>
 </section>
+<section class="card assistant">
+<div class="bar heading"><h2>智能分析</h2><button id="params">实验参数</button></div>
+<label class="target">目标列<select id="target"></select></label>
+<div id="conditions"></div>
+<div id="history" tabindex="0" aria-label="本表问答记录"></div>
+<div class="compose">
+<div id="suggestions"></div>
+<form id="ask"><textarea id="question" required maxlength="2000" aria-label="分析问题" placeholder="输入问题，或追问“继续分析”“换成柱状图”“刚才那个”…"></textarea>
+<div class="bar"><small>Enter 发送，Shift + Enter 换行</small><button id="send" class="primary">发送问题</button></div></form>
+</div></section></div>
+<dialog id="options"><form id="training"><h2>实验参数</h2>
+<p>改变目标、划分、折数或网格后，下一轮会重新计算。只改样本位置可复用模型。</p>
+<label>随机种子<input id="seed" type="number" min="0" max="4294967295" required value="42"></label>
+<label>测试集比例<input id="test_size" type="number" min="0.1" max="0.5" step="any" required value="0.2"></label>
+<label>交叉验证折数<input id="folds" type="number" min="2" max="10" required value="5"></label>
+<label>SHAP 样本位置（从 1 开始）<input id="position" type="number" min="1" required value="2"></label>
+<div id="grid"></div><p id="count"></p>
+<div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="apply">应用参数</button></div></form></dialog>
 <footer>支持 XLSX、XLS 和 CSV，单个文件最大 25 MB。空白单元格计为缺失，特殊编码需另行核对。</footer>
 </main>
 <dialog id="settings"><form id="form">

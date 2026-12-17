@@ -1,7 +1,7 @@
 fastapi==0.162.4
 uvicorn==0.54.0
 httpx==0.28.1
-pandas==3.1.2
+-r requirements-ml.txt
 openpyxl==3.1.5
 xlrd==2.0.2
 python-multipart==0.0.34

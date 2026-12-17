@@ -15,3 +15,10 @@ __pycache__/
 *.tsv
 *.sqlite*
 *.db
+*.ppt
+*.pptx
+*.joblib
+*.pkl
+*.ubj
+*.onnx
+/node_modules/

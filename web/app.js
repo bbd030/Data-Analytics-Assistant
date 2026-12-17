@@ -8,11 +8,11 @@ function el(tag, text, cls) {
 async function post(url, body, headers = {}) {
   const response = await fetch(url, {method:"POST", body, headers});
   const obj = await response.json();
-  if (!response.ok) throw Error(obj.detail || "服务返回错误。");
+  if (!response.ok) throw Object.assign(Error(obj.detail?.message || obj.detail || "服务返回错误。"), {code:response.status});
   return obj;
 }
 function table(target, titles, rows) {
-  const box = $(target);
+  const box = typeof target === "string" ? $(target) : target;
   if (!rows.length) {
     box.replaceChildren(el("p", target === "stats" ? "没有可统计的数值列。" : "暂无数据。", "empty"));
     return;
@@ -50,10 +50,11 @@ function render(d) {
   $("notice").textContent = d.warning;
   $("data").hidden = false;
 }
-let current, selected, sample;
+let current, selected, sample, sessionId;
 async function load(file, sheet, demo = false) {
-  const controls = ["demo","choose","sheet"].map($);
+  const controls = ["demo","synthetic","choose","sheet"].map($);
   controls.forEach(b => b.disabled = true);
+  loading = true; lockControls();
   $("notice").textContent = "正在本机读取表格…";
   try {
     if (!file && demo) {
@@ -63,9 +64,12 @@ async function load(file, sheet, demo = false) {
     }
     const body = new FormData();
     body.append("file",file);
+    if (sessionId) body.append("session_id",sessionId);
     if (sheet) body.append("sheet",sheet);
     const d = await post(sheet ? "/api/sheet" : "/api/upload",body);
+    sessionId = d.session_id;
     render(d);
+    resetAnalysis(d, demo && file.name === "合成三分类.csv");
     current = file; selected = d.sheet; sample = demo;
     $("name").textContent = file.name;
     $("badge").hidden = !demo;
@@ -74,6 +78,7 @@ async function load(file, sheet, demo = false) {
     $("notice").textContent = err.message + (current ? " 下方仍显示上一次成功读取的数据。" : "");
   } finally {
     controls.forEach(b => b.disabled = false);
+    loading = false; lockControls();
   }
 }
 $("choose").onclick = () => $("file").click();
@@ -142,4 +147,7 @@ $("form").onsubmit = async e => {
   } catch (err) { $("result").textContent = err.message + warning; }
   finally { controls.forEach(c => c.disabled = false); }
 };
-load(null,null,true);
+$("synthetic").onclick = () => {
+  const rows = Array.from({length:60}, (_,i) => [i%3,i,"cab"[i%3]].join(","));
+  load(new File([["signal,noise,label",...rows].join("\n")], "合成三分类.csv"), null, true);
+};
