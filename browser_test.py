@@ -45,6 +45,8 @@ class Planner(BaseHTTPRequestHandler):
             elif "字段" in context:
                 if "直方图" in summary:
                     reply = "result=df['C0'].mean()\nprint(result)\nplt.hist(df['C0'])"
+                elif "柱状图" in summary:
+                    reply = "result=df.groupby('C0')['C1'].sum()\nprint(result)\nplt.bar(result.index,result.values)"
                 elif "分组" in summary and "纠错" in context:
                     reply = "result=df.groupby('C0')['C1'].sum()\nprint(result)"
                 elif "散点图" in summary:

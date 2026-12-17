@@ -254,3 +254,10 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(changed["results"]["shap"]["sample_position"], 3)
         self.assertNotIn(shap["artifacts"][0]["artifact_id"], state.artifacts)
         self.assertIs(model, state.model)
+
+    def test_classification_follow_up(self):
+        self.ask("inspect", target="label")
+        result = self.ask(question="继续分析").json()
+        self.assertIn("split", result["results"])
+        self.assertIn("split", self.ask(question="刚才那个").json()["results"])
+        self.assertEqual(self.send.call_count, 1)

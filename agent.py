@@ -107,6 +107,8 @@ class Session:
     split: Split | None = None
     results: dict = field(default_factory=dict)
     artifacts: dict = field(default_factory=dict)
+    memory: tuple | None = None
+    last_tools: tuple[str, ...] = ()
     sample_position: int = 2
 
     def configure(self, target, params):
@@ -305,12 +307,24 @@ def run(request, state, job):
         job.emit("understanding")
     target = resolve_target(request, state)
     job.emit("planning")
-    tools, params = plan(request, state, target)
+    follow = re.fullmatch(r"(?:继续分析|刚才那个|上一个|再来一次|(?:把?刚才那个)?(?:换成|改成|改为)(?:"+general.CHART.pattern+r"))[。！!？?]*",
+                          request.question.replace(" ", ""), re.I)
+    if follow and state.memory:
+        tools, params = ["python"], state.params
+    elif follow and state.last_tools and target == state.target and not general.CHART.search(request.question):
+        tools, params = list(state.last_tools), state.params
+        if request.question.startswith("继续"):
+            order = ("inspect", "split", "rfecv", "train", "report", "confusion", "roc", "shap")
+            tools = next(([t] for t in order if t not in state.results), tools)
+    elif follow:
+        raise HTTPException(422, "没有可复用的分析，请先写出字段和任务，或指定分类任务。")
+    else:
+        tools, params = plan(request, state, target)
     if tools == ["python"]:
         def check():
             with sessions.lock:
                 sessions.get(request.session_id)
-        return general.analyze(request, state, job, complete, check)
+        return general.analyze(request, state, job, complete, check, bool(follow))
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
     position = request.sample_position
@@ -363,6 +377,8 @@ def run(request, state, job):
         job.emit("completed", tool=step, duration_ms=round((monotonic()-started)*1000))
     if job.streaming:
         job.emit("concluding")
+    state.memory = None
+    state.last_tools = tuple(tools)
     return {"results": {k: state.results[k] for k in steps},
             "answer": "\n".join(describe(t, state.results[t]) for t in tools)}
 

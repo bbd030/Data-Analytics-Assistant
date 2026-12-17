@@ -78,3 +78,21 @@ class General(unittest.TestCase):
         self.assertEqual(summary, "筛选 等于 均值")
         self.assertEqual(context["任务摘要"], "筛选 C0 等于 V0 C1 均值")
         self.assertNotIn("9876", task_summary("随机种子9876，按7:3划分", frame))
+
+    def test_follow_up_preserves_filter_and_resets(self):
+        code = "result=df[df['C0']==V0]['C1'].mean()"
+        self.assertEqual(self.ask(code, "{{first}}", question="筛选秘密门店等于“北店”的内部金额平均值").status_code, 200)
+        self.assertEqual(self.ask("import os", question="内部金额求和").status_code, 422)
+        for q in ("换成柱状图", "刚才那个", "继续分析"):
+            self.mock.side_effect = [code+"\nplt.bar(['mean'],[result])", "{{first}}"]
+            result = self.client.post("/api/ask", json={**self.request, "question": q}).json()
+            self.assertEqual(result["answer"], "2062.5")
+            self.assertEqual(len(result["results"]["python"]["artifacts"]), 2)
+            sent = self.mock.call_args_list[-2].args[1][-1]["content"]
+            self.assertIn("V0", sent)
+            self.assertIn("柱状图", sent)
+            for secret in ("秘密门店", "北店", "内部金额", "2062.5", "刚才那个"):
+                self.assertNotIn(secret, sent)
+        sid = sessions.replace(self.sid, self.frame)
+        response = self.client.post("/api/ask", json={**self.request,"session_id":sid,"question":"刚才那个"})
+        self.assertEqual(response.status_code, 422)

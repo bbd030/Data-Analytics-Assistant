@@ -60,8 +60,29 @@ def projection(question, frame):
     return local, values, context, {v: str(k) for k, v in fields.items()}
 
 
-def analyze(request, state, job, complete, check):
-    frame, values, context, aliases = projection(request.question, state.frame)
+CHART = re.compile("直方图|分布图|柱状图|散点图|箱线图|饼图|折线图|条形图|histogram", re.I)
+
+
+def follow_up(question, memory):
+    """Reuse only the previous successful projection, never a transcript."""
+    values, previous, aliases = memory
+    summary = previous["任务摘要"]
+    chart = CHART.search(question)
+    if chart:
+        summary = CHART.sub("", summary)
+        summary = " ".join(summary.split()) + " " + chart[0]
+    return values, {**previous, "任务摘要": summary}, aliases
+
+
+def analyze(request, state, job, complete, check, follow=False):
+    if follow:
+        values, context, aliases = follow_up(request.question, state.memory)
+        names = {str(c): c for c in state.frame}
+        frame = state.frame[[names[n] for n in aliases.values()]].copy()
+        frame.columns = list(aliases)
+    else:
+        frame, values, context, aliases = projection(request.question, state.frame)
+    memory = values, context.copy(), aliases
 
     def chat(prompt, body):
         check()
@@ -122,4 +143,5 @@ def analyze(request, state, job, complete, check):
         del state.artifacts[k]
     result.update(artifacts=files, template=template, slots=slots, aliases=aliases, source=code)
     answer = re.sub(r"\{\{(first|rows|cols)\}\}", lambda m: str(slots.get(m[1], "无")), template)
+    state.memory = memory
     return {"answer": answer, "results": {"python": result}}
