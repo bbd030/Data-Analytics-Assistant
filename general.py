@@ -4,6 +4,7 @@ import json
 import re
 from secrets import token_urlsafe
 from time import monotonic
+from math import isclose
 
 from fastapi import HTTPException
 from pandas.api.types import is_numeric_dtype
@@ -22,6 +23,8 @@ corr、plt.hist/scatter/plot/bar/boxplot/pie/title/xlabel/ylabel。图只画一�
 字段是列名字符串，值参数是变量，禁止猜测常量。先过滤后聚合，保留分组键。
 单列柱状图可用 value_counts()，分组柱状图用 plt.bar(result.index, result.values)，横向用 plt.barh。
 支持 plt.figure、plt.grid、plt.tight_layout。颜色翻译为英语。不要用 astype、tolist、show 或属性访问列。
+筛选 C0 等于 V0 C1 均值表示 result = df[df["C0"] == V0]["C1"].mean()，只返回一个数。
+FilteredMeanMismatch 表示先筛选行再求均值，禁止用全表均值筛选。
 追加描述统计时沿用筛选及分组，对原分析指标列使用 describe()，以描述统计作为新 result。
 纠错时保留筛选、统计和绘图要求。KeyError 检查列代号及索引，NameError 检查变量。
 如 result = df.groupby('C0')['C1'].sum()。筛选如 df[df['C1'] > V0]。纠错时根据已有代码和异常类型修改。"""
@@ -91,6 +94,22 @@ def follow_up(question, memory):
     return values, {**previous, "任务摘要": summary}, aliases
 
 
+def check_filtered_mean(summary, frame, values, table):
+    """Independently check the simple equality-filtered mean on this machine."""
+    match = re.fullmatch(r"(?:筛选 |过滤 )?(C\d+) (?:等于|=) (V\d+) (C\d+) (?:均值|平均|mean)", summary)
+    if not match or not is_numeric_dtype(frame[match[3]]):
+        return None
+    expected = frame.loc[frame[match[1]] == values[match[2]], match[3]].mean()
+    rows = table["data"]
+    if len(rows) == 1 and len(rows[0]) == 1:
+        value = rows[0][0]
+        if value is None and expected != expected:
+            return None
+        if type(value) in (int, float) and isclose(value, expected, abs_tol=1e-9):
+            return None
+    return "FilteredMeanMismatch"
+
+
 def analyze(request, state, job, complete, check, follow=False):
     if follow:
         values, context, aliases = follow_up(request.question, state.memory)
@@ -121,7 +140,8 @@ def analyze(request, state, job, complete, check, follow=False):
         except HTTPException as exc:
             job.emit("failed", attempt=attempt, error=exc.detail, duration_ms=round((monotonic()-start)*1000))
             raise
-        error = result.get("error")
+        error = result.get("error") or check_filtered_mean(
+            context["任务摘要"], frame, values, result["table"])
         job.emit("attempt", attempt=attempt, stdout=result["stdout"], error=error,
                  duration_ms=round((monotonic()-start)*1000))
         if not error:

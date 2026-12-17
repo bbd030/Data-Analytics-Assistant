@@ -109,3 +109,13 @@ class General(unittest.TestCase):
         self.assertEqual(projection(q, self.frame)[1], {"V0": "甲'训练报告"})
         with self.assertRaises(HTTPException):
             task_summary("筛选秘密门店等于“训练报告", self.frame)
+
+    def test_semantically_wrong_empty_filter_is_retried(self):
+        response = self.ask("result=df[df['C1']==df['C1'].mean()]",
+                            "result=df[df['C0']==V0]['C1'].mean()", "{{first}}",
+                            question="筛选秘密门店等于“北店”的内部金额均值").json()
+        self.assertEqual(response["answer"], "2062.5")
+        feedback = self.mock.call_args_list[-2].args[1][-1]["content"]
+        self.assertIn("FilteredMeanMismatch", feedback)
+        for secret in ("北店", "2062.5", "内部金额"):
+            self.assertNotIn(secret, feedback)
