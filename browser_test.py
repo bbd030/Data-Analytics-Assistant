@@ -6,6 +6,7 @@ import socket
 import subprocess
 import threading
 import time
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import uvicorn
@@ -43,6 +44,8 @@ class Planner(BaseHTTPRequestHandler):
             context = json.loads(messages[-1]["content"])
             if "结果结构" in context:
                 reply = "### 统计结果\n- 首项 **{{first}}**\n\n<img src=x onerror=alert(1)>"
+                if "分组" in summary and "Markdown 表格" in messages[0]["content"]:
+                    reply += "\n\n|指标|数值|\n|---|---|\n|结果行数|{{rows}}|"
             elif "字段" in context:
                 if "直方图" in summary:
                     color = "red" if "红色" in summary else "gray"
@@ -77,7 +80,7 @@ if __name__ == "__main__":
                 break
             time.sleep(.05)
         try:
-            with patch("general.isolated", timed_analysis):
+            with TemporaryDirectory() as folder, patch("memory_store.DB", Path(folder)/"test.db"), patch("general.isolated", timed_analysis):
                 subprocess.run(["node","browser_test.cjs",str(sock.getsockname()[1]),str(mock.server_port)], check=True)
         finally:
             server.should_exit = True

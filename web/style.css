@@ -81,3 +81,13 @@ article ol details div{margin-left:12px;font-size:13px}
 .answer li::marker,.answer strong{color:var(--teal)}
 .answer blockquote{margin:10px 0 0;border-left:3px solid #d39e43;padding-left:10px;color:#824b09}
 .answer td,.answer th{padding:6px 10px}
+
+#memPanel{width:min(94%,620px);max-height:88vh;overflow:auto}
+#memPanel section{margin:18px 0;border-top:1px solid var(--line)}
+#memPanel h3{font-size:16px;margin:16px 0 8px}
+#memPanel p,#memNotice{color:#526777;font-size:14px;line-height:1.6}
+#memPanel form,.memRow{display:flex;gap:8px;align-items:center;margin:10px 0;flex-wrap:wrap}
+#memPanel form input,.memRow span{flex:1;min-width:90px;margin:0;overflow-wrap:anywhere}
+.memRow{padding:9px 12px;background:#f2f7f6;border-radius:10px;font-size:14px}
+#memPanel button{padding:7px 10px}
+#memClear{color:#9d4232}

@@ -61,6 +61,9 @@ def analyze(payload):
     df = pd.DataFrame(payload["data"])
     env = dict(df=df, pd=pd, np=np, plt=plt, print=display, __builtins__=calls, **payload["values"])
     exec(compile(tree, "<analysis>", "exec"), env)
+    if plt.get_fignums() and ("result" not in env or env["result"] is None or not (
+            isinstance(env["result"], (pd.Series, pd.DataFrame)) or pd.api.types.is_scalar(env["result"]))):
+        return {"error": "PlotResultError"}
     result = env["result"]
     if isinstance(result, pd.Series):
         result = result.reset_index(allow_duplicates=True)

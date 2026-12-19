@@ -1,3 +1,4 @@
+const shots=process.env.ANALYTICS_SHOTS || "data/";
 const {chromium}=require("playwright");
 const assert=require("node:assert/strict");
 (async()=>{
@@ -62,7 +63,7 @@ const assert=require("node:assert/strict");
     await click("#send");
     await at("article .planning").waitFor();
     assert(await at("#send").isDisabled());
-    await page.screenshot({path:"data/stream.png"});
+    await page.screenshot({path:shots+"stream.png"});
     await page.evaluate(()=>window.disconnect());
     await at("#send:enabled").waitFor();
     assert.equal(requests.length,2);
@@ -88,10 +89,29 @@ const assert=require("node:assert/strict");
         node.querySelector("td:last-child").textContent===attack &&
         node.querySelector("blockquote") && !node.querySelector("a,img,script,strong");
     }));
-    await page.screenshot({path:"data/after.png"});
+    await page.screenshot({path:shots+"after.png"});
+    await click("#memoryOpen");
+    await at("#memItems button").filter({hasText:"记住"}).click();
+    await at("#memItems button").filter({hasText:"复用"}).waitFor();
+    await at("#memValue").fill("蓝色");
+    await click("#memEdit button");
+    await at("#memItems span").filter({hasText:"蓝色"}).waitFor();
+    await at("#memQuery").fill("划分训练集和测试集");
+    await click("#memSearch button:first-of-type");
+    await at("#memNotice").filter({hasText:/BGE/}).waitFor();
+    if(process.env.REQUIRE_BGE){
+      assert.match(await at("#memNotice").textContent(),/BGE · Milvus/);
+      assert.match(await at("#memItems").textContent(),/相似度/);
+    }
+    await page.screenshot({path:shots+"memory.png"});
+    await click("#memAll");
+    await at("#memItems span").filter({hasText:"蓝色"}).waitFor();
+    await at("#memItems .memRow").filter({hasText:"蓝色"}).getByText("删除").click();
+    await at("#memItems span").filter({hasText:"蓝色"}).waitFor({state:"detached"});
+    await click("#memClose");
     await at("article:last-child > details").first().locator("summary").first().click();
     await at("article:last-child ol").evaluate(node=>node.parentElement.scrollIntoView({block:"start"}));
-    await page.screenshot({path:"data/timeline.png"});
+    await page.screenshot({path:shots+"timeline.png"});
     await click("#params");
     await at("#folds").fill("2");
     for(const name of ["max_depth","learning_rate","n_estimators"]) {
@@ -171,17 +191,24 @@ const assert=require("node:assert/strict");
     console.log("Red histogram pixels",redPixels);
     assert.equal(await at(".answer img").count(),0);
     assert.equal(await at(".attempt pre").textContent(),"31.0\n");
-    await page.screenshot({path:"data/python-chart.png"});
+    await page.screenshot({path:shots+"python-chart.png"});
     await send("按日期分组求和接诊量");
     const last=at("article:last-child");
     assert.equal(await last.locator(".retry").count(),1);
     assert.equal(await last.locator(".computing pre").count(),2);
     assert.match(await last.textContent(),/KeyError.*成功.*周一/s);
-    await page.screenshot({path:"data/python-recovery.png"});
+    for(const selector of ["h3","strong","li","table"]) {
+      assert.ok(await last.locator(".answer "+selector).count(),selector);
+    }
+    assert.match(await last.locator(".answer table").first().textContent(),/结果行数3/);
+    for(const stage of ["understanding","generating","computing","concluding"]) {
+      assert.ok(await last.locator("."+stage).count(),stage);
+    }
+    await page.screenshot({path:shots+"python-recovery.png"});
     await send("换成柱状图");
     await last.locator("figure img").first().waitFor();
     assert.match(await last.textContent(),/plt.bar/);
-    await page.screenshot({path:"data/follow-up.png"});
+    await page.screenshot({path:shots+"follow-up.png"});
     await send("接诊量中位数");
     assert.equal(await last.locator(".retry").count(),3);
     assert.match(await last.textContent(),/3 次纠错均失败/);

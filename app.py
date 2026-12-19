@@ -11,11 +11,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from model_check import Config, check
-from agent import artifact, ask, progress, sessions
+from agent import artifact, ask, progress, sessions, memories
 from ml_engine.tables import TableFormatError, check_header, read_csv
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.post("/api/ask")(ask)
+app.post("/api/memory")(memories)
 app.post("/api/progress")(progress)
 app.post("/api/artifact")(artifact)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])

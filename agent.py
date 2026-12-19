@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent_tools import execute, describe
 import general
+import memory_store as ms
 from ml_engine.preprocessing import Split
 from ml_engine.training import COURSE_GRID
 from model_check import Config, complete
@@ -58,6 +59,9 @@ class Ask(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     session_id: str = Field(min_length=1, max_length=100)
     question: str = Field(min_length=1, max_length=2000)
+    profile_id: str | None = Field(None, pattern=ms.PROFILE)
+    use_memory: bool = True
+    workflow: str = Field("", max_length=120)
     config: Config
     target: str | None = Field(default=None, min_length=1, max_length=256)
     parameters: Training = Field(default_factory=Training)
@@ -98,6 +102,8 @@ class Job:
 @dataclass
 class Session:
     frame: pd.DataFrame
+    history: ms.History = field(default_factory=ms.History)
+    preference_base: dict = field(default_factory=dict)
     touched: float = field(default_factory=monotonic)
     busy: bool = False
     job: Job | None = None
@@ -155,6 +161,40 @@ class Sessions:
 
 
 sessions = Sessions()
+
+
+def memories(command: ms.Command):
+    history = ms.History()
+    with sessions.lock:
+        if command.session_id:
+            state = sessions.get(command.session_id)
+            if state.busy:
+                raise HTTPException(409, "请等待当前分析完成。")
+            if command.action in ("clear", "forget"):
+                state.history = ms.History()
+                state.memory = None
+                state.last_tools = ()
+            history = state.history
+        if command.action == "confirm" and command.key != history.pending:
+            raise HTTPException(422, "请确认当前表的候选流程。")
+        if command.action == "dismiss":
+            history.pending = ""
+        action = "list" if command.action in ("forget","dismiss","remember") else command.action
+        if command.action == "remember":
+            changes = ms.preference(command.query)
+            if not changes:
+                raise HTTPException(422, "请指定颜色、随机种子、测试集比例或折数。")
+            for key,value in changes.items():
+                ms.store(command.profile, "save", key, value)
+        items = ms.store(command.profile, action, command.key, command.value)
+        if any(i["key"] == history.pending for i in items):
+            history.pending = ""
+        data = history.public()
+    hits, source = [], ""
+    if command.action == "search" and command.query.strip():
+        from memory_vector import search
+        hits, source = search(command.query, items)
+    return dict(**data, items=items, hits=hits, source=source)
 SYSTEM = """你是数值表分类任务规划器。只返回一个 JSON 对象，如 {"tools":["inspect","split"]}。
 inspect 检查数据，split 标签编码并分层划分，rfecv 随机森林特征筛选及绘图。可按需组合，依赖自动补齐。
 仅输出 tools，所有训练参数均由本机处理。
@@ -229,6 +269,9 @@ def resolve_target(request, state):
 
 
 def plan(request, state, target):
+    instruction = re.sub(general.QUOTED, "", request.question)
+    if re.search(r"(?:删除|读取|写入|清空)(?:本地|任意|外部|系统|所有)*文件|执行(?:危险|系统|任意|shell)*命令", instruction, re.I):
+        raise HTTPException(422, "拒绝访问本地文件或执行系统命令，仅支持当前表的分析。")
     context = {"任务摘要": task_summary(request.question, state.frame),
                "已完成": list(state.results) if target == state.target else []}
     if not context["任务摘要"]:
@@ -315,16 +358,63 @@ def expand(tools):
     return steps
 
 
-def run(request, state, job):
+def run(request, state, job, used):
     if job.streaming:
         job.emit("understanding")
     target = resolve_target(request, state)
+    saved = ms.store(request.profile_id) if request.use_memory and request.profile_id else []
+    prefs = {i["key"]:i["value"] for i in saved if i["key"] in ms.LABELS}
+    preference_base = {}
+    if prefs or state.preference_base:
+        explicit = request.parameters.model_dump(exclude_unset=True)
+        local = local_options(request.question)
+        for k in ("seed","folds","test_size"):
+            if k in explicit or k in local:
+                continue
+            if k in prefs:
+                preference_base[k] = state.preference_base.get(k, getattr(state.params,k))
+                explicit[k] = float(prefs[k]) if k=="test_size" else int(prefs[k])
+                used.append("长期偏好 · "+ms.LABELS[k]+" "+prefs[k])
+            elif k in state.preference_base:
+                explicit[k] = state.preference_base[k]
+        request.parameters = Training(**explicit)
     job.emit("planning")
-    follow = re.fullmatch(r"(?:继续分析|刚才那个|上一个|再来一次|(?:把?刚才那个)?(?:换成|改成|改为)(?:"+general.CHART.pattern+r"))[。！!？?]*",
+    follow = re.fullmatch(r"(?:继续分析|刚才那个|上一个|再来一次|(?:把?(?:刚才那个|它))?(?:换成|改成|改为|画成)(?:"+general.CHART.pattern+r"))[。！!？?]*",
                           request.question.replace(" ", ""), re.I)
-    if follow and state.memory:
+    number = ms.ordinal(request.question)
+    old = None
+    question = request.question
+    if not request.use_memory and (follow or number is not None or request.workflow):
+        raise HTTPException(422, "记忆已关闭，请明确指定任务。")
+    if request.workflow:
+        if not any(i["key"] == request.workflow and i["key"].startswith("flow:") for i in saved):
+            raise HTTPException(422, "该流程已删除或尚未确认。")
+        tools = request.workflow[5:].split(",")
+        params = Training(**{**state.params.model_dump(), **request.parameters.model_dump(exclude_unset=True)})
+        used.append("已确认流程 · "+ms.describe(request.workflow))
+    elif number is not None:
+        used.clear()
+        preference_base.clear()
+        _, label, old, previous, target, params, position = state.history.find(number)
+        used.append(f"本表第 {number} 轮 · {label}")
+        tools = ["python"] if old else list(previous)
+        request.sample_position = position
+        question = "刚才那个"
+    elif request.use_memory and state.memory and re.fullmatch(r"(?:把)?(?:颜色)?(?:改为|改成|换成)(红色|蓝色|绿色)[。！]?",question):
+        if not general.CHART.search(state.memory[1]["任务摘要"]):
+            raise HTTPException(422, "请先指定图表。")
+        old = state.memory
+        tools = ["python"]
+        used.append("本表最近图表")
+    elif request.use_memory and state.memory and re.fullmatch(r"按(?:照)?.+分组[。！]?",question):
+        old = general.regroup(question, state.frame, state.memory)
+        tools = ["python"]
+        used.append("本表最近统计指标")
+    elif follow and state.memory:
+        used.append("本表最近分析")
         tools, params = ["python"], state.params
     elif follow and state.last_tools and target == state.target and not general.CHART.search(request.question):
+        used.append("本表最近分类任务")
         tools = list(state.last_tools)
         params = Training(**{**state.params.model_dump(), **request.parameters.model_dump(exclude_unset=True)})
         if request.question.startswith("继续"):
@@ -338,7 +428,9 @@ def run(request, state, job):
         def check():
             with sessions.lock:
                 sessions.get(request.session_id)
-        return general.analyze(request, state, job, complete, check, bool(follow))
+        used[:] = [s for s in used if not s.startswith("长期偏好")]
+        return general.analyze(request.model_copy(update={"question":question}), state, job, complete,
+                               check, old or (state.memory if follow else None), prefs.get("color"), used)
     if not target and tools != ["inspect"]:
         raise HTTPException(422, "请先通过 target 指定当前表的目标列。")
     position = request.sample_position
@@ -347,6 +439,7 @@ def run(request, state, job):
         position = int(match.group(1))
     if "shap" in tools and position is not None and not 1 <= position <= len(state.frame):
         raise HTTPException(422, "样本位置超出当前表，请从第 1 条记录开始计数。")
+    state.preference_base = preference_base
     state.configure(target, params)
     if "shap" in tools and position is not None and position != state.sample_position:
         old = state.results.pop("shap", {})
@@ -407,7 +500,15 @@ def process(request, state, job):
     try:
         with sessions.lock:
             sessions.get(request.session_id)
-        output = run(request, state, job)
+        used = []
+        output = run(request, state, job, used)
+        if request.use_memory:
+            state.history.add(state)
+            if request.profile_id:
+                output["recall"] = dict(used=used, **state.history.public())
+        else:
+            state.memory = None
+            state.last_tools = ()
         code = 200
     except HTTPException as exc:
         code, output = exc.status_code, {"message": exc.detail}

@@ -36,7 +36,15 @@ INTENT = re.compile(r"均值|平均|分组|求和|合计|总和|总计|中位数
                     rf"{COMPARISON}|groupby|mean|sum|histogram", re.I)
 WORDS = INTENT.pattern + r"|按|每个|分别|各|筛选|过滤|保留|统计|数量|多少|行数|绘制|画|分布|折线图|条形图|降序|升序|并且|或者|且|或|去重|缺失|前|后|蓝色|红色|绿色|横向|竖向|网格|透明度|分箱|宽度|大小|虚线|频率|占比|改为|换成"
 GENERATE = """仅返回 Python 源码，不要代码围栏。按任务摘要及字段代号分析 df，V 开头的值代号是已绑定变量。
+各数值列均值任务中 df 已只含数值列，请用 result=df.mean() 保留列代号索引。ColumnMeansMismatch 表示应返回每列均值。
 必须赋值 result 为标量、Series 或 DataFrame，同时 print(result)。画图也返回相关统计，如 describe()。
+绘图和返回统计必须分开。PlotResultError 表示 result 缺失或误用了绘图返回值。
+MissingChartError 表示只返回了统计，必须补画所要求的图。禁止把 hist、plot、bar 等绘图调用赋给 result。
+例如“画 C0 红色 直方图”应返回以下四行，实际按要求调整列、筛选和颜色：
+data = df["C0"].dropna()
+result = data.describe()
+print(result)
+plt.hist(data, color="red")
 可用 pd np plt，无导入、循环、文件、网络、反射、函数定义。可用布尔索引、groupby、sum、mean、
 median、min、max、std、size、count、value_counts、reset_index、sort_values、head、describe、
 corr、plt.hist/scatter/plot/bar/boxplot/pie/title/xlabel/ylabel。图只画一张，不调用 show 或 savefig。
@@ -48,7 +56,8 @@ FilteredMeanMismatch 表示先筛选行再求均值，禁止用全表均值筛�
 追加描述统计时沿用筛选及分组，对原分析指标列使用 describe()，以描述统计作为新 result。
 纠错时保留筛选、统计和绘图要求。KeyError 检查列代号及索引，NameError 检查变量。
 如 result = df.groupby('C0')['C1'].sum()。筛选如 df[df['C1'] > V0]。纠错时根据已有代码和异常类型修改。"""
-CONCLUDE = """根据任务和实际结果结构，用简短中文 Markdown 写结论，包含小标题和列表。
+CONCLUDE = """根据任务和实际结果结构，用简短中文 Markdown 写结论，使用 ## 小标题、列表和加粗关键值。
+多组指标用 Markdown 表格整理可用的占位符，完整分组数据见本地结果表。不输出代码块。
 只引用给出的占位符，**{{first}}** 是预览首行末格，{{rows}} 是结果行数，{{cols}} 是结果列数。
 多行只描述首行示例，不能当作整体结果。不编造数值、趋势或原因。空结果只说明无记录。"""
 
@@ -91,6 +100,13 @@ def scan(question, frame, vocabulary):
 
 
 def projection(question, frame):
+    if re.fullmatch(r"(?:请)?(?:统计|计算|求)?(?:各|每|所有|全部)(?:个)?(?:数值)?列的?(?:平均值|均值)[。？?]?", question.strip()):
+        local = frame.select_dtypes(include="number").copy()
+        if not 1 <= len(local.columns) <= 30:
+            raise HTTPException(422, "各列均值需要 1 至 30 个数值列，请检查类型或指定字段。")
+        aliases = {f"C{i}": str(name) for i, name in enumerate(local.columns)}
+        local.columns = list(aliases)
+        return local, {}, {"任务摘要": "各数值列均值", "字段": dict.fromkeys(aliases, "数值"), "参数": {}}, aliases
     names, matches = scan(question, frame, WORDS)
     if not names or len(names) > 30:
         raise HTTPException(422, "请在问题中写出当前表的完整字段名，最多 30 列。")
@@ -116,6 +132,8 @@ def projection(question, frame):
     if not fields:
         raise HTTPException(422, "请直接写字段名，仅给文本筛选值加引号。")
     local = frame[list(fields)].rename(columns=fields)
+    if "分布" in tokens and ("画" in tokens or "绘制" in tokens):
+        tokens[tokens.index("分布")] = "直方图"
     context = {"任务摘要": " ".join(tokens),
                "字段": {c: "数值" if is_numeric_dtype(local[c]) else "文本" for c in local},
                "参数": {k: "文本" if isinstance(v, str) else "数值" for k, v in values.items()}}
@@ -123,6 +141,17 @@ def projection(question, frame):
 
 
 CHART = re.compile("直方图|分布图|柱状图|散点图|箱线图|饼图|折线图|条形图|histogram", re.I)
+
+
+def regroup(question, frame, memory):
+    values, context, aliases = memory
+    _, _, group, names = projection(question, frame)
+    operation = re.search("均值|平均|求和|合计|中位数|最大值|最小值", context["任务摘要"])
+    if (values or len(aliases) != 1 or len(names) != 1 or names == aliases or not operation):
+        raise HTTPException(422, "请写出分组字段和统计指标。")
+    return {}, {"任务摘要": "按 C0 分组 C1 "+operation[0], "参数": {},
+                "字段":{"C0":group["字段"]["C0"],"C1":context["字段"]["C0"]}}, {
+                    "C0":names["C0"], "C1":aliases["C0"]}
 
 
 def follow_up(question, memory):
@@ -135,6 +164,9 @@ def follow_up(question, memory):
     if chart:
         summary = CHART.sub("", summary)
         summary = " ".join(summary.split()) + " " + chart[0]
+    color = re.search("红色|蓝色|绿色", question)
+    if color:
+        summary = re.sub("红色|蓝色|绿色", "", summary).strip()+" "+color[0]
     return values, {**previous, "任务摘要": summary}, aliases
 
 
@@ -155,15 +187,18 @@ def check_filtered_mean(summary, frame, values, table):
     return "FilteredMeanMismatch"
 
 
-def analyze(request, state, job, complete, check, follow=False):
+def analyze(request, state, job, complete, check, follow=None, color=None, used=None):
     if follow:
-        values, context, aliases = follow_up(request.question, state.memory)
+        values, context, aliases = follow_up(request.question, follow)
         names = {str(c): c for c in state.frame}
         frame = state.frame[[names[n] for n in aliases.values()]].copy()
         frame.columns = list(aliases)
     else:
         frame, values, context, aliases = projection(request.question, state.frame)
     memory = values, context.copy(), aliases
+    if color and CHART.search(context["任务摘要"]) and not re.search("红色|蓝色|绿色",context["任务摘要"]):
+        context["任务摘要"] += " "+color
+        used.append("长期偏好 · 图表颜色 "+color)
 
     def chat(prompt, body):
         check()
@@ -185,8 +220,24 @@ def analyze(request, state, job, complete, check, follow=False):
         except HTTPException as exc:
             job.emit("failed", attempt=attempt, error=exc.detail, duration_ms=round((monotonic()-start)*1000))
             raise
-        error = result.get("error") or check_filtered_mean(
-            context["任务摘要"], frame, values, result["table"])
+        error = result.get("error")
+        if not error and CHART.search(context["任务摘要"]) and not result["charts"]:
+            error = "MissingChartError"
+        if not error:
+            error = check_filtered_mean(context["任务摘要"], frame, values, result["table"])
+        if not error and context["任务摘要"] == "各数值列均值":
+            rows = result["table"]["data"]
+            if len(rows) != len(aliases) or any(
+                len(row) != 2 or row[0] != key or not (
+                    row[1] is None if isna(mean) else
+                    type(row[1]) in (int, float) and isclose(row[1], mean, rel_tol=1e-12))
+                for row, (key, mean) in zip(rows, frame.mean().items())
+            ):
+                error = "ColumnMeansMismatch"
+            else:
+                for row in rows:
+                    row[0] = aliases[row[0]]
+                result["table"]["columns"] = ["字段", "均值"]
         job.emit("attempt", attempt=attempt, stdout=result["stdout"], error=error,
                  duration_ms=round((monotonic()-start)*1000))
         if not error:

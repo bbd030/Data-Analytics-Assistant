@@ -2,6 +2,34 @@
 
 本机工作台支持在同一张表内追问。Agent 选择[固定分类工具](ml_engine/README.md)或生成受限 Python。分类沿用本地结论，通用统计与绘图由本机隔离计算，模型撰写中文 Markdown，具体数值由本机填入。
 
+## 记忆中心
+
+网页在“智能分析”右侧打开记忆中心。使用相同浏览器、主机名和端口才能延续同一份偏好。浏览器存储随机标识，SQLite 以标识摘要区分记录。仅供本机个人使用，不具备多用户认证能力。
+
+1. 同表先问“年龄均值”，再问“按照科室分组”“画成柱状图”“把颜色换成红色”“回到第一次的统计结果”。字段需与当前表完全一致。重做会重新执行，可能调用模型。最近十轮以成功任务编号，较早任务只保留分类计数、代表步骤和训练设置。切表、会话过期或进程重启会清空本表历史。
+2. 在问题框单独输入“以后画图使用红色，随机种子为 17，按 8:2 划分，5折”，也可直接在面板编辑。支持红、蓝、绿三色，测试集比例 0.1–0.5，2–10 折及非负 32 位随机种子。图表偏好只影响通用绘图提示，具体颜色取决于生成代码。显式参数优先，当前表手动应用的实验参数优先于默认偏好。
+3. 完成有实际分类步骤的分析后，在记忆中心确认候选流程。后续搜索“划分训练集和测试集”，或在问题框输入“按照上次的分类流程分析”。系统只在已确认的分类流程中取相似度至少 0.45 的前三项，选择目标列并点击“复用”才执行。分组统计等通用任务仅保留在本表。每轮结果中可展开“本次使用的记忆”。
+4. 暂停时清空本表短期记忆，已保存的偏好和流程仍可管理。清空操作删除当前浏览器标识对应的 SQLite 记录及当前表短期记忆。其他已打开页面的显示内容不随之擦除。Milvus 仅索引由固定工具名组成的公共模板，不存用户关联、问题、样本、字段映射、筛选值或计算结果。删除后通过白名单排除已删关联，公共模板向量可供其他流程复用。
+
+### 本地向量检索
+
+本机已准备好 512 维 BGE 中文模型和单独的 Milvus 容器。重启 Docker 后可用 `docker start analytics-bge-local`。服务端只访问 127.0.0.1:19731，禁用代理。Milvus 不可用时使用本机余弦检索，面板显示实际来源。缺少 BGE 时仍可管理偏好和手动选择已保存流程。
+
+新环境使用项目 Python 执行以下命令。下载文件来自固定版本，首次加载由 memory_vector.py 校验 SHA-256。容器创建命令仅用于首次安装。
+
+~~~powershell
+python -m pip install onnxruntime==1.23.2 tokenizers==0.22.1
+New-Item -ItemType Directory -Force data/memory/bge
+$base='https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/75c43b069aac4d136ba6bc1122f995fedcfd2781'
+curl.exe -fL "$base/tokenizer.json" -o data/memory/bge/tokenizer.json
+curl.exe -fL "$base/onnx/model_quantized.onnx" -o data/memory/bge/model.onnx
+docker run -d --name analytics-bge-local -p 127.0.0.1:19731:19530 -e DEPLOY_MODE=STANDALONE -e ETCD_USE_EMBED=true -e ETCD_DATA_DIR=/var/lib/milvus/etcd -e COMMON_STORAGETYPE=local -v analytics-memory-11:/var/lib/milvus milvusdb/milvus:v2.6.9 milvus run standalone
+$env:REQUIRE_BGE='1'
+python -m unittest test_memory -v
+~~~
+
+测试仅使用临时 SQLite 和合成表。未设 REQUIRE_BGE 时跳过外部本机服务专项测试。网页使用 POST /api/memory，命令行会话默认不绑定浏览器偏好。运行 `python verify_memory_model.py` 仅预览固定的合成请求。添加 `--live` 才会提示输入新凭证并发起四次可能收费的调用，分别验证连接、补测普通模型、对比新旧结论提示词。输出保存在 data/，不能代替开发前的原始基线。单独连通测试仍可运行 `python model_check.py`。
+
 ## 第九阶段 · 本机启动
 
 双击 `启动医表助手.cmd`。首次使用需安装带 py 启动器的 Python 3.13，脚本会创建项目虚拟环境，核心模块无法导入时通过 pip 安装依赖。待终端显示 Uvicorn 已启动后，打开 [本机工作台](http://127.0.0.1:8779/)。在“模型配置”中输入可信地址、模型名称与密钥。窗口中按 Ctrl+C 停止。若已有服务，请直接打开网页。端口冲突时可在 PowerShell 设定 `$env:ANALYTICS_PORT='8780'` 后运行脚本，并同步指定 CLI 端口。
@@ -118,7 +146,7 @@ python -m venv .venv
 | 继续分析 | 保留原条件，请模型追加描述统计 |
 | 切换到“每日汇总”后输入“刚才那个” | 提示先写出字段和任务，旧表记忆失效 |
 
-每个会话只记最近一次成功的任务。通用分析在本机保留代号映射、筛选参数和任务摘要，失败的尝试不覆盖它。分类时“继续分析”按检查、划分、筛选、训练、报告、混淆矩阵、ROC、SHAP 的顺序选择首个未完成步骤。“刚才那个”复用最近的分类工具。请先指定目标列。分类图不支持用通用绘图指令直接改图。重新上传、切表成功、会话过期或重启服务都会清除记忆。网页与 CLI 使用同一后端。
+第八阶段只记最近一次成功的任务。现有多轮功能见文首。通用分析在本机保留代号映射、筛选参数和任务摘要。分类时“继续分析”按检查、划分、筛选、训练、报告、混淆矩阵、ROC、SHAP 的顺序选择首个未完成步骤。“刚才那个”复用最近的分类工具。请先指定目标列。分类图不支持用通用绘图指令直接改图。
 
 ### 验收与边界
 
@@ -167,6 +195,20 @@ docker pull ros:humble-ros-core
 python -m pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 310 --implementation cp --abi cp310 --dest data/linux pandas==2.2.3 numpy==1.26.4 matplotlib==3.9.4
 docker build --network none -f sandbox.Dockerfile -t analytics-python:7 data/linux
 ~~~
+
+如果中文标签显示为方框，可用本机已安装的 Noto Sans SC 字体构建可选镜像。仅将字体复制到独立构建目录，字体文件和镜像均留在本机。以下命令适用于首次配置，切换前保留原镜像，已有同名备份时请改用新的标签。
+
+~~~powershell
+New-Item -ItemType Directory -Path data/font-build -ErrorAction Stop
+Copy-Item -LiteralPath "$env:WINDIR/Fonts/NotoSansSC-VF.ttf" -Destination data/font-build -ErrorAction Stop
+docker build --pull=false --network none -f sandbox-font.Dockerfile -t analytics-python:7-noto data/font-build
+if ($LASTEXITCODE) { throw "中文镜像构建失败" }
+docker image tag analytics-python:7 analytics-python:7-before-noto
+if ($LASTEXITCODE) { throw "原镜像备份失败" }
+docker image tag analytics-python:7-noto analytics-python:7
+~~~
+
+新建的隔离容器会使用新字体，已生成的图件不变。需要回退时执行 `docker image tag analytics-python:7-before-noto analytics-python:7`，使用实际备份标签。
 
 每次尝试单独启动非 root 容器，只传相关列的 JSON、值参数和代码。无宿主目录挂载，不传服务密钥或宿主环境。禁网、只读根目录、丢弃全部 capabilities、禁止提权，临时目录 32 MiB，1 CPU、512 MiB 内存、8 个进程或线程，CPU 软限 8 秒，工作脚本 10 秒闹钟，外层 20 秒超时后尝试强制清理。容器内再做语法和方法白名单检查，仅允许 df、pd、np、plt、值代号和少量内置函数。导入、反射、任意文件读写、启动子进程等均不开放。容器依赖本机可信引擎和镜像，适合本机实验，不提供公网多租户隔离。引擎不可用或缺镜像时拒绝执行，禁止在宿主上直接运行 isolated_worker.py。
 

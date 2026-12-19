@@ -53,6 +53,7 @@ function refresh() {
   }
 }
 function resetAnalysis(d, autoTarget) {
+  explicitParams=false;
   activeStream?.abort();
   expireCharts();
   profile=d; busy=false; params=defaults; position=2; lastPlan=null;
@@ -95,6 +96,7 @@ $("params").onclick=()=>{
 $("cancel").onclick=()=>$("options").close();
 $("training").onsubmit=e=>{
   e.preventDefault();
+  explicitParams=true;
   params={seed:+$("seed").value,test_size:+$("test_size").value,folds:+$("folds").value,grid:gridValues()};
   position=+$("position").value;
   refresh(); $("options").close();
@@ -204,7 +206,8 @@ function acceptPlan(plan,turn) {
     el("p","树数 "+p.grid.n_estimators+"　深度 "+p.grid.max_depth+"　学习率 "+p.grid.learning_rate));
   turn.append(info);
 }
-async function analyze(question,config) {
+let explicitParams=false;
+async function analyze(question,config,workflow="") {
   const sid=sessionId;
   busy=true;
   historyBox.querySelector(".welcome")?.remove();
@@ -221,7 +224,8 @@ async function analyze(question,config) {
   try {
     const sample=question.match(/第\s*(\d+)\s*(?:个|条|行)/);
     const body={session_id:sid,config,question,stream_id:crypto.randomUUID(),
-      target:$("target").value||null,parameters:params,sample_position:sample?Number(sample[1]):position};
+      target:$("target").value||null,parameters:explicitParams?params:{grid:params.grid},
+      ...memoryOptions(),workflow,sample_position:sample?Number(sample[1]):position};
     for await(const job of follow(body,status,activeStream.signal)) {
       if(sid!==sessionId) return;
       showEvents(list,job);
@@ -234,6 +238,7 @@ async function analyze(question,config) {
       if(job.status==="done") {
         status.textContent="已完成 · "+seconds(job.elapsed_ms)+" · 复用 "+job.events.filter(e=>e.type==="reused").length+" 步";
         log.open=!!job.results.python;
+        if(job.recall) showRecall(turn,job.recall);
         resultsView(turn,job);
         historyBox.scrollTop=turn.offsetTop;
         return;
@@ -256,6 +261,7 @@ $("ask").onsubmit=e=>{
   e.preventDefault();
   const q=$("question").value.trim();
   if(!q||busy||loading) return;
+  if(handleMemory(q)) return;
   const config={base_url:$("base").value.trim(),model:$("model").value.trim(),api_key:$("key").value.trim()};
   if(!Object.values(config).every(Boolean)) return $("settings").showModal();
   analyze(q,config);

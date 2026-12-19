@@ -64,6 +64,27 @@ class General(unittest.TestCase):
         self.assertEqual(len([e for e in result["events"] if e["type"]=="retry"]), 3)
         self.assertEqual(self.mock.call_count, 5)
 
+    def test_histogram_retries_plot_object_and_missing_chart(self):
+        wrong = 'result = df["C0"].hist(color="red")\nprint(df["C0"].describe())'
+        stats = 'result = df["C0"].describe()\nprint(result)'
+        right = stats + '\nplt.hist(df["C0"].dropna(), color="red")'
+        response = self.ask(wrong, stats, right, "有效记录 {{first}}",
+                            question="画内部金额红色直方图")
+        self.assertEqual(response.status_code, 200, response.text)
+        job = response.json()
+        self.assertEqual([e["error"] for e in job["events"] if e["type"] == "attempt"],
+                         ["PlotResultError", "MissingChartError", None])
+        result = job["results"]["python"]
+        self.assertEqual(result["table"]["data"][0], ["count", 3.0])
+        self.assertEqual({f["name"] for f in result["artifacts"]}, {"analysis.png", "analysis.pdf"})
+        for index, kind in [(2, "PlotResultError"), (3, "MissingChartError")]:
+            messages = self.mock.call_args_list[index].args[1]
+            retry = json.loads(messages[-1]["content"])["纠错"]
+            self.assertEqual(retry["异常类型"], kind)
+            self.assertIn(kind, messages[0]["content"])
+            self.assertNotIn("内部金额", str(messages))
+            self.assertNotIn("1234", str(messages))
+
     def test_refusal(self):
         self.assertEqual(self.ask("import os").status_code, 422)
         self.assertEqual(self.mock.call_count, 2)

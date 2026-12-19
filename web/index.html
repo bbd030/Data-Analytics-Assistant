@@ -5,10 +5,11 @@
 <script defer src="/web/vendor/marked.js"></script>
 <script defer src="/web/markdown.js"></script>
 <script defer src="/web/results.js"></script>
+<script defer src="/web/memory.js"></script>
 <header><div class="wrap bar"><div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#08796e"/><path d="M6 21h8l4-11 5 20 4-9h7" fill="none" stroke="white" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>数据分析助手</div>
 <button id="config"><span id="dot"></span><span id="status">模型配置</span><svg viewBox="0 0 24 24"><path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg></button></div></header>
 <main class="wrap">
-<section class="bar intro"><div><h1>数据分析工作台</h1><p>在本机进行分组统计、筛选绘图和分类训练。</p></div>
+<section class="bar intro"><div><h1>数据分析工作台</h1><p>在本机进行分组统计、筛选绘图和分类训练。请勿暴露到公网。</p></div>
 <div class="actions"><button id="demo">工作簿示例</button><button id="synthetic">分类示例</button><button class="primary" id="choose"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>上传 Excel / CSV</button></div></section>
 <input type="file" hidden accept=".csv,.xlsx,.xls" id="file">
 <div id="notice" role="status"></div>
@@ -21,7 +22,7 @@
 <div id="stats" class="scroll"></div><div id="fields" class="scroll" hidden></div></section>
 </section>
 <section class="card assistant">
-<div class="bar heading"><h2>智能分析</h2><button id="params">实验参数</button></div>
+<div class="bar heading"><h2>智能分析</h2><div class="actions"><button id="memoryOpen">记忆中心</button><button id="params">实验参数</button></div></div>
 <label class="target">目标列<select id="target"></select></label>
 <div id="conditions"></div>
 <div id="history" tabindex="0" aria-label="本表问答记录"></div>
@@ -50,4 +51,17 @@
 <div id="result" role="status"></div>
 <div class="actions"><button type="button" id="clear">清除配置</button><button class="primary" id="test">保存并测试连接</button></div>
 </form></dialog>
+<dialog id="memPanel" aria-labelledby="memTitle">
+<div class="bar"><h2 id="memTitle">记忆中心</h2><button id="memClose">关闭</button></div>
+<label><input type="checkbox" id="memOn"> 在此浏览器使用记忆</label>
+<p>最近十轮仅在当前表内保留。偏好和确认的分类流程保存在本机，切表后仍可使用。</p>
+<div id="memNotice" role="status"></div>
+<section><h3>偏好与流程</h3>
+<form id="memEdit"><select aria-label="偏好" id="memKey"><option value="color">图表颜色</option><option value="seed">随机种子</option><option value="folds">折数</option><option value="test_size">测试集比例</option></select>
+<input id="memValue" required maxlength="24" aria-label="偏好值" placeholder="红色、蓝色或绿色"><button class="primary">保存</button></form>
+<form id="memSearch"><input id="memQuery" required maxlength="240" placeholder="搜索偏好，或描述要复用的流程" aria-label="检索记忆"><button>检索</button><button type="button" id="memAll">全部</button></form>
+<div id="memItems"></div></section>
+<section><h3>当前表</h3><div id="memTurns"></div></section>
+<button id="memClear">清空本浏览器的记忆</button>
+</dialog>
 </body></html>
